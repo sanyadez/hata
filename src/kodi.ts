@@ -110,12 +110,18 @@ export function sleepScreen(dark: boolean): void {
   } catch {}
 }
 
+/** The outputs a screen is connected to now (the kernel's last word: reading it probes nothing) */
+function connectedNow(): string[] {
+  try {
+    return readdirSync(DRM).filter((name) => /^card\d+-/.test(name) && text(join(DRM, name, "status")).trim() === "connected");
+  } catch {
+    return [];
+  }
+}
+
 /** The screen was put to sleep: every connected one is off */
 export function screenDark(): boolean {
-  let dirs: string[] = [];
-  try {
-    dirs = readdirSync(DRM).filter((name) => /^card\d+-/.test(name) && text(join(DRM, name, "status")).trim() === "connected");
-  } catch {}
+  const dirs = connectedNow();
   return dirs.length > 0 && dirs.every((name) => text(join(DRM, name, "dpms")).trim() === "Off");
 }
 
@@ -850,7 +856,16 @@ export function watchTv(): void {
   watching = true;
   // after the server starts nobody may have the screen (the player off): the system's login there is not
   // what a TV should show, so it sleeps unless the console was chosen. Late enough for a player started with the server.
-  setTimeout(() => void darkAtStart(), 30_000);
+  setTimeout(() => void restIfNobody(), 30_000);
+  // a monitor asleep reads "disconnected"; when it raises its line again by itself (some do at night) the
+  // kernel sets the mode anew and the console lights up, whatever blank says — so it is put back to sleep
+  let seen = connectedNow();
+  setInterval(() => {
+    const now = connectedNow();
+    const back = now.some((name) => !seen.includes(name));
+    seen = now;
+    if (back) void restIfNobody();
+  }, 3_000);
   bus.subscribe((event) => {
     if (event.type === "bluetooth") followSpeaker();
   });
@@ -1021,8 +1036,8 @@ export async function mediaSubs(raw: unknown, start: unknown, index: number, sig
   return piped(subsArgs(path, from, index), "text/vtt; charset=utf-8", signal);
 }
 
-/** The screen nobody has at the start of Hata is put to sleep, unless the person chose the console */
-async function darkAtStart(): Promise<void> {
+/** The screen nobody has (at the start of Hata, or when a monitor came back by itself) is put to sleep, unless the person chose the console */
+async function restIfNobody(): Promise<void> {
   if (settings.tv.console || tvEnabled()) return;
   const states = (await run(["systemctl", "is-active", TV_UNIT, TV_BROWSER_UNIT], 15_000)).out.split("\n").map((line) => line.trim());
   if (states.some((state) => state === "active" || state === "activating")) return;
