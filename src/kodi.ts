@@ -119,10 +119,12 @@ function connectedNow(): string[] {
   }
 }
 
-/** The screen was put to sleep: every connected one is off */
+/**
+ * The screen was put to sleep: no connected output is on. A monitor asleep often reads "disconnected"
+ * (it drops its hot-plug line), so none connected counts as dark too — nothing is shown either way.
+ */
 export function screenDark(): boolean {
-  const dirs = connectedNow();
-  return dirs.length > 0 && dirs.every((name) => text(join(DRM, name, "dpms")).trim() === "Off");
+  return connectedNow().every((name) => text(join(DRM, name, "dpms")).trim() === "Off");
 }
 
 /** The player's service runs */
