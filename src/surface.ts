@@ -119,6 +119,9 @@ export async function mayReadSurface(name: string, seen: { serial: string; size:
 
 const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
 
+/** A disk that hangs makes smartctl hang with it, beyond its own time limit: the look does not wait for it */
+const smartWithin = (disk: Disk, ms = 60_000): Promise<Smart | null> => Promise.race([smartNow(disk), new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
+
 /** Reads one piece with the page cache out of the way; the time it took, or what went wrong */
 async function readPiece(path: string, from: number, length: number, stop?: AbortSignal, onBytes: (n: number) => void = () => {}): Promise<{ ms: number } | { error: string; stuck: boolean }> {
   const started = performance.now();
@@ -153,9 +156,17 @@ async function readPiece(path: string, from: number, length: number, stop?: Abor
     }
   })();
   // a read the disk does not answer cannot be killed (the program waits in the kernel): a stop does not wait for it
-  const stopped = new Promise<null>((resolve) => (stop?.aborted ? resolve(null) : stop?.addEventListener("abort", () => resolve(null), { once: true })));
-  const code = await Promise.race([Promise.all([said, proc.exited]).then(([, c]) => c), stopped]);
-  if (code === null) return { error: "stopped", stuck: false };
+  // neither is the time limit: the program is killed, but may stay waiting on the disk
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ended = await Promise.race([
+    Promise.all([said, proc.exited]).then(([, c]) => c),
+    new Promise<"stopped">((resolve) => (stop?.aborted ? resolve("stopped") : stop?.addEventListener("abort", () => resolve("stopped"), { once: true }))),
+    new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), PIECE_TIMEOUT_MS + 5000))),
+  ]);
+  clearTimeout(timer);
+  if (ended === "stopped") return { error: "stopped", stuck: false };
+  if (ended === "late") return { error: "no answer in 10 minutes", stuck: true };
+  const code = ended;
   const ms = performance.now() - started;
   if (code === 0) return { ms };
   const stuck = !stop?.aborted && ms >= PIECE_TIMEOUT_MS - 1000;
@@ -171,7 +182,7 @@ export async function readSurface(disk: Disk, user: string, log: (line: string) 
   const size = sizeNow(path);
   if (size !== disk.size) throw new Error(`${path} is ${size ?? "?"} bytes, not ${disk.size}: not the disk that was asked for`);
   const started = Date.now();
-  const before = await smartNow(disk);
+  const before = await smartWithin(disk);
   log(`Reading ${diskLabel(disk)} (${path}), ${gb(size)} GB, piece by piece; nothing is written`);
   if (before) log(`The disk's own counters before: ${COUNTERS.filter((c) => before[c] != null).map((c) => `${c} ${before[c]}`).join(", ") || "none"}`);
 
@@ -225,14 +236,14 @@ export async function readSurface(disk: Disk, user: string, log: (line: string) 
     log(`  ${gb(done)} GB of ${gb(size)} GB`);
     if (Date.now() - tempAt >= TEMP_EVERY_MS) {
       tempAt = Date.now();
-      temp = (await smartNow(disk))?.temperature ?? temp;
+      temp = (await smartWithin(disk, 20_000))?.temperature ?? temp;
     }
   }
   const stopped = !!stop?.aborted;
 
   // the disk may have come back under another letter after a reset of its USB bridge
   const now = gone ? null : ((await connected()).find((d) => d.serial === disk.serial && d.size === disk.size) ?? null);
-  const after = now ? await smartNow(now) : null;
+  const after = now ? await smartWithin(now) : null;
   const grew = grewDuring(before, after);
   const journal = await run(["journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", `@${Math.floor(started / 1000)}`], 30_000);
   const kernel = journal.code === 0 ? kernelSays(journal.out, [disk.name, now?.name ?? ""]) : [];
