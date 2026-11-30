@@ -379,6 +379,8 @@ export interface SurfaceResult {
   points: { at: number; mbps: number | null; read?: number | null; temp: number | null }[];
   /** A write that slowed for good: where (bytes), the speed before and after */
   slowed?: { at: number; from: number; to: number } | null;
+  /** How the disk was erased before it was written over, when it held something */
+  erased?: import("./flash").EraseHow;
   /** Pieces that failed: from, to (bytes), and how — not written, not read back, back other than written */
   bad: { from: number; to: number; why?: "read" | "write" | "differs" }[];
   /** How the disk's own counters moved during it */

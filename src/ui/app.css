@@ -1326,6 +1326,8 @@ button.ui-chip:active:not(.active) { background: var(--border); }
 .ui-check { display: flex; gap: 10px; align-items: flex-start; overflow-wrap: anywhere; min-width: 0; cursor: pointer; }
 .ui-check-text { display: grid; gap: 2px; min-width: 0; }
 .ui-check-hint { color: var(--muted); font-size: 12px; }
+.ui-check:has(> input:disabled) { cursor: default; }
+.ui-check:has(> input:disabled) > .ui-check-text > span:first-child { color: var(--faint); }
 .ui-line.ui-end { justify-content: flex-end; }
 .ui-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: auto; }
 .ui-subhead { display: grid; gap: 6px; min-width: 0; }

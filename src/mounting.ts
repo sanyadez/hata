@@ -24,6 +24,8 @@ import { bus } from "./bus";
 import { DATA_DIR, SECRETS_DIR, saveSettings, settings } from "./config";
 import { connected, diskLabel, type Disk, type SurfaceResult, type Volume } from "./disks";
 import { writeSurface } from "./surface";
+import { discardMax, eraseBy, mayErase } from "./flashcare";
+import type { EraseHow } from "./flash";
 import { parseBtrfsShow } from "./raid";
 import { CHECKERS, checkCommand, checkVerdict, cleanLabel, familyOf, FAT_MAX, FORMATS, FS_NAMES, isFs, isPosix, labelCommand, LABELLERS, labelsInUse, mendable, fsResizeCommand, mkfsCommand, layoutOf, nested, parseSfdisk, partLine, partLineAt, PART_MIN, partType, passProgress, MIB, RESIZE, resizeScript, roomFor, TABLE_ROOM, tableFor, tableScript, unallocated, type Fs, type Piece, type Table, type Verdict } from "./format";
 import { isPlainObject, readJsonFile, writeJsonAtomic, writeTextAtomic } from "./fsutil";
@@ -411,6 +413,8 @@ export interface FormatAsk {
   connect: string;
   /** The folder under /mnt, when it is connected */
   name: string;
+  /** A whole disk: every block freed by TRIM before the new table, so the controller of a flash disk starts afresh */
+  trim?: boolean;
 }
 
 /** Tells the partition table what the partition holds now: Windows goes by that, not by the contents */
@@ -502,6 +506,11 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
     } else {
       // old signatures first: a file system found again on the new partition would be mounted as it was
       for (const device of [...disk.volumes.map((v) => v.path), disk.path]) await run(["wipefs", "-a", device], 30_000);
+      if (ask.trim && discardMax(disk) > 0) {
+        log(`Freeing every block of ${disk.path} (TRIM)`);
+        const freed = await run(["blkdiscard", "-f", disk.path], 4 * 3600_000);
+        if (freed.code !== 0) log(`TRIM did not go through, the format goes on: ${said(freed)}`);
+      }
       log(`Writing a new partition table to ${disk.path} (${tableFor(fs, disk.size, usb(disk))})`);
       const table = await run(["sfdisk", "--wipe", "always", "--wipe-partitions", "always", disk.path], 60_000, {}, tableScript(tableFor(fs, disk.size, usb(disk)), fs, size));
       if (table.code !== 0) return { error: "disk.formatFailed", message: said(table) };
@@ -545,12 +554,6 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
 }
 
 /**
- * Erases a disk and leaves it empty, without a partition table. `thorough` — every block is written
- * over with zeros first, so what was there cannot be read back with ordinary tools (hours for a large
- * disk; a flash disk may keep spare blocks that are not reached). `stop` ends the writing over where it
- * is: the disk is erased by then, only not all of it written over.
- */
-/**
  * The whole disk taken for erasing: the one the page saw, nothing of Hata's or the system's on it, Hata's own
  * folders on it let go, its signatures wiped. With `dry` only what can be refused is asked.
  */
@@ -579,28 +582,55 @@ export async function claimWhole(name: string, seen: { serial: string; size: num
  * Writes the whole disk over with a pattern and reads each piece back (surface.ts): erases everything on it.
  * The same guards as erasing; the disk is left without partitions.
  */
-export function writeTestDisk(name: string, seen: { serial: string; size: number }, user: string, log: (line: string) => void = () => {}, dry = false, stop?: AbortSignal): Promise<{ result: SurfaceResult } | Failure> {
+export function writeTestDisk(name: string, seen: { serial: string; size: number }, user: string, log: (line: string) => void = () => {}, dry = false, stop?: AbortSignal, erase?: EraseHow): Promise<{ result: SurfaceResult } | Failure> {
   return oneAtATime(async () => {
-    // only a disk with nothing on it: what is to be written over is erased by itself first, as its own decision
+    // a disk with something on it only when the person chose how it is erased first, in the same window
     const disk = (await connected()).find((d) => d.name === name);
-    if (disk && disk.volumes.some((v) => v.fstype || v.kind === "part")) return { error: "disk.notBlank" };
+    if (!erase && disk && disk.volumes.some((v) => v.fstype || v.kind === "part")) return { error: "disk.notBlank" };
     const claimed = await claimWhole(name, seen, log, dry);
     if ("error" in claimed) return claimed;
+    if (erase && erase !== "quick" && erase !== "zeros") {
+      const refused = await mayErase(claimed.disk, erase);
+      if (refused) return refused;
+    }
     if (dry) return { result: null as unknown as SurfaceResult };
+    if (erase && erase !== "quick" && erase !== "zeros") {
+      const failed = await eraseBy(claimed.disk, erase, log, stop);
+      if (failed) return failed;
+      if (stop?.aborted) return { error: "disk.stopped" };
+    }
     const result = await writeSurface(claimed.disk, user, log, stop);
+    if (erase) result.erased = erase;
     await run(["partx", "-d", claimed.disk.path], 30_000);
     await settle();
     return { result };
   }, dry ? "asked" : "long");
 }
 
-export function wipeDisk(name: string, seen: { serial: string; size: number }, thorough: boolean, user: string, log: (line: string) => void = () => {}, dry = false, stop?: AbortSignal): Promise<Outcome> {
+/**
+ * Erases a disk and leaves it empty, without a partition table. `how`: quick — the partition table and file
+ * systems' signatures only; zeros — every block written over first, so what was there cannot be read back with
+ * ordinary tools (hours for a large disk; a flash disk may keep spare blocks that are not reached); discard, ata,
+ * nvme — the disk's controller erases or frees every block itself (flashcare.ts). `stop` ends the writing over (or
+ * a discard) where it is: the disk is erased by then, only not all of it.
+ */
+export function wipeDisk(name: string, seen: { serial: string; size: number }, how: EraseHow, user: string, log: (line: string) => void = () => {}, dry = false, stop?: AbortSignal): Promise<Outcome> {
   return oneAtATime(async () => {
     const claimed = await claimWhole(name, seen, log, dry);
     if ("error" in claimed) return claimed;
+    const refused = await mayErase(claimed.disk, how);
+    if (refused) return refused;
     if (dry) return { path: "" };
     const disk = claimed.disk;
-    if (thorough) {
+    if (how === "discard" || how === "ata" || how === "nvme") {
+      const failed = await eraseBy(disk, how, log, stop);
+      if (failed) {
+        await run(["partx", "-d", disk.path], 30_000);
+        await settle();
+        return failed;
+      }
+    }
+    if (how === "zeros") {
       log(`Writing zeros over ${disk.path}: ${Math.round(disk.size / 1e9)} GB`);
       const started = Date.now();
       let whole = false;
@@ -624,7 +654,7 @@ export function wipeDisk(name: string, seen: { serial: string; size: number }, t
     }
     await run(["partx", "-d", disk.path], 30_000);
     await settle();
-    record("system.disk.wipe", { user, detail: `${diskLabel(disk)}${thorough ? ", written over" : ""}` });
+    record("system.disk.wipe", { user, detail: `${diskLabel(disk)}${{ quick: "", zeros: ", written over", discard: ", TRIM of the whole disk", ata: ", ATA Secure Erase", nvme: ", NVMe Format" }[how]}` });
     return { path: "" };
   }, dry ? "asked" : "long");
 }

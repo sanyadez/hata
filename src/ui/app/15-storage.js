@@ -65,6 +65,30 @@ function diskDialog(name) {
     paintSleep(disk, null);
     paintSleep(disk, (await api("GET", "/api/power").catch(() => null))?.sleep ?? { tool: true, disks: {} });
   };
+  // a flash disk: whether TRIM reaches it and whether the system frees blocks weekly
+  const trimBox = h("div", { class: "stack-s" });
+  const loadTrim = async () => {
+    const got = await api("GET", `/api/disks/${name}/flash`).catch(() => null);
+    if (!got?.trim) return put(trimBox);
+    const { timer, reaches } = got.trim;
+    const on = button(t("flash.trimOn"), { class: "small", onclick: async () => {
+      on.disabled = true;
+      try {
+        await api("POST", "/api/disks/trim");
+        toast(t("flash.trimOnDone"));
+        void loadTrim();
+      } catch (e) {
+        toast(errorText(e), "error");
+        on.disabled = false;
+      }
+    } });
+    put(
+      trimBox,
+      uiSubhead({ title: t("flash.trim"), lead: t("flash.trimLead") }),
+      uiSetting({ name: t("flash.trimReaches"), explain: t(reaches ? "flash.trimReachesYes" : "flash.trimReachesNo." + (got.ways?.find((w) => w.how === "discard")?.why === "bridge" ? "bridge" : "disk")), control: uiState(reaches ? "ok" : "warn", t(reaches ? "flash.yes" : "flash.no")) }),
+      uiSetting({ name: t("flash.trimWeekly"), explain: t("flash.trimWeekly." + timer), control: timer === "disabled" ? on : uiState(timer === "enabled" ? "ok" : "off", t(timer === "enabled" ? "flash.on" : "flash.none")) }),
+    );
+  };
   // reading the whole surface: what runs keeps its place across the window's redraws
   const surfaceRun = h("div", { class: "stack-s" });
   let surfaceJob = null;
@@ -119,6 +143,7 @@ function diskDialog(name) {
       ...(done
         ? uiFacts([
             [t(r.kind === "write" ? "surface.whenWrite" : "surface.when"), t("surface.whenValue", { when: ago(r.at), done: gbOf(r.done), size: gbOf(r.size), minutes: r.minutes })],
+            r.erased && [t("erase.before"), t("erase.how." + r.erased)],
             speeds.length > 0 && r.kind !== "write" && [t("surface.speed"), t("surface.speedValue", { avg: average(speeds), min: Math.round(Math.min(...speeds)) })],
             speeds.length > 0 && r.kind === "write" && [t("surface.speed"), t("surface.speedWrite", { write: average(speeds), read: average(r.points.map((p) => p.read).filter((v) => v != null)) })],
             r.bad.length > 0 && [t(r.kind === "write" ? "surface.failed" : "surface.bad"), h("span", { class: "error" }, r.bad.slice(0, 6).map((b) => `${(b.from / 1e9).toFixed(1)}–${(b.to / 1e9).toFixed(1)}`).join(", ") + (r.bad.length > 6 ? " …" : "") + " " + t("surface.gbUnit"))],
@@ -139,7 +164,7 @@ function diskDialog(name) {
           { label: t("surface.chart"), fmt: (v) => String(Math.round(v)), xfmt: gbOf, height: 140 },
         ),
       done && r.kernel.length > 0 && uiDetails(t("surface.kernel", { n: r.kernel.length }), uiOutput(r.kernel.join("\n"), { tone: "light" })),
-      !surfaceJob && uiLine([oneAndMore(button(t(r ? "surface.again" : "surface.go"), { class: "small", onclick: (e) => startSurface(disk, e) }, "search"), [changeable(disk).whole && !disk.volumes.some((v) => v.fstype || v.kind === "part") && { label: t("surface.writeGo"), icon: "disk", danger: true, run: () => (dialog.close(), writeTestDialog(disk)) }, { label: t("disks.forget"), icon: "refresh", run: () => forgetDialog(disk) }], "small")], { end: true }),
+      !surfaceJob && uiLine([oneAndMore(button(t(r ? "surface.again" : "surface.go"), { class: "small", onclick: (e) => startSurface(disk, e) }, "search"), [changeable(disk).whole && { label: t(disk.volumes.some((v) => v.fstype || v.kind === "part") ? "surface.writeGoErase" : "surface.writeGo"), icon: "disk", danger: true, run: () => (dialog.close(), writeTestDialog(disk)) }, { label: t("disks.forget"), icon: "refresh", run: () => forgetDialog(disk) }], "small")], { end: true }),
     );
   };
   const test = (type) => async (e) => {
@@ -275,6 +300,7 @@ function diskDialog(name) {
       disk.rotational && disk.serial && sleepBox,
       error,
       s && h("footer", null, h("span", { class: "muted small" }, disk.checkedAt ? t("disks.checked", { when: ago(disk.checkedAt) }) : ""), button(t("disks.test.runShort"), { disabled: s.testing != null, onclick: test("short") }), button(t("disks.test.runLong"), { disabled: s.testing != null, onclick: test("long") })),
+      !disk.rotational && trimBox,
       surfaceSection(disk),
       state.disks.mounting?.possible && partitionsSection(disk),
     );
@@ -285,6 +311,7 @@ function diskDialog(name) {
   paint();
   const disk = state.disks?.disks.find((d) => d.name === name);
   if (disk?.rotational && disk.serial) void loadSleep(disk);
+  if (disk && !disk.rotational) void loadTrim();
   if (state.disks?.mounting?.possible) void loadLayout();
   // a read of the surface already under way (started here before, or from another device) is followed
   const working = state.disks?.working;
@@ -387,6 +414,14 @@ function formatDialog(disk, part, free = 0, at = null) {
   const size = h("input", { type: "text", inputMode: "decimal", class: "short", placeholder: (room / GB).toFixed(room < 10 * GB ? 1 : 0), "aria-label": t("mounting.size") });
   const sizeHint = h("span");
   const asked = () => Math.round(Number(size.value.trim().replace(",", ".")) * GB);
+  // a whole flash disk: every block freed first, and perhaps a tenth left to its controller
+  const flash = !part && !free && !disk.rotational;
+  const reserve = h("input", { type: "checkbox" });
+  reserve.addEventListener("change", () => {
+    const gb = (disk.size * (1 - FLASH_RESERVE)) / GB;
+    size.value = reserve.checked ? String(gb < 10 ? Math.floor(gb * 10) / 10 : Math.floor(gb)) : "";
+    check();
+  });
   const holds = targets.filter((v) => v.fstype);
   const leaving = targets.flatMap((v) => v.mounts);
   const old = free ? "" : ((part ?? disk.volumes.find((v) => v.label))?.label ?? "");
@@ -430,7 +465,7 @@ function formatDialog(disk, part, free = 0, at = null) {
   go.onclick = diskAction(
     () => dialog,
     slot,
-    () => api("POST", `/api/disks/${disk.name}/format`, { serial: disk.serial, size: disk.size, part: free ? "free" : (part?.path ?? ""), ...(free && at != null ? { at } : {}), bytes: part || !size.value.trim() ? 0 : asked(), fs: fs.value, label: label.value, connect: after.value, name: name.value, password: password.value, confirm: typed.value.trim() }),
+    () => api("POST", `/api/disks/${disk.name}/format`, { serial: disk.serial, size: disk.size, part: free ? "free" : (part?.path ?? ""), ...(free && at != null ? { at } : {}), ...(flash ? { trim: true } : {}), bytes: part || !size.value.trim() ? 0 : asked(), fs: fs.value, label: label.value, connect: after.value, name: name.value, password: password.value, confirm: typed.value.trim() }),
     (data) => {
       dialog.close();
       const path = "/mnt/" + name.value;
@@ -454,6 +489,7 @@ function formatDialog(disk, part, free = 0, at = null) {
     uiField(t("mounting.fs"), fs, fsHint),
     uiField(t("mounting.label"), label, labelHint),
     !part && uiField(t("mounting.size"), size, sizeHint),
+    flash && uiCheck(t("flash.reserve"), reserve, t("flash.reserveHint")),
     uiField(t("mounting.after"), after, afterHint),
     folder,
     open,
@@ -477,11 +513,44 @@ const erasesNotice = (lead, holds, leaving) =>
     ],
   });
 
-/** Erases a disk and leaves it empty: quickly, or with every block written over — for a disk that goes to somebody else */
+const FLASH_RESERVE = 0.1;
+
+/**
+ * How a disk may be erased, as a choice: the ways the server says are there (`/flash`), the ones the disk or the way
+ * to it does not allow shown with why. `only` — the ways offered; `change` hears the choice.
+ */
+function eraseChoice(disk, only, change) {
+  const box = h("div", { class: "stack-s" }, uiEmpty({ size: "loading" }));
+  const name = `erase-${disk.name}-${Math.random().toString(36).slice(2, 7)}`;
+  let chosen = "quick";
+  const pick = (how) => ((chosen = how), change(how));
+  void api("GET", `/api/disks/${disk.name}/flash`)
+    .catch(() => ({ ways: [{ how: "quick", ok: true }, { how: "zeros", ok: true }], best: "quick" }))
+    .then((got) => {
+      const ways = got.ways.filter((w) => only.includes(w.how));
+      chosen = ways.some((w) => w.how === got.best) ? got.best : ways[0].how;
+      put(
+        box,
+        ways.map((w) => {
+          // a way that only lacks its program may be chosen: pressing the button offers to install it
+          const may = w.ok || !!w.package;
+          const input = h("input", { type: "radio", name, value: w.how, checked: w.how === chosen, disabled: !may, onchange: () => pick(w.how) });
+          const hint = [t(`erase.how.${w.how}Hint`, { minutes: w.minutes ?? "" }), w.minutes && t("erase.minutes", { n: w.minutes }), !w.ok && t("erase.why." + w.why, { package: w.package ?? "" })].filter(Boolean).join(" ");
+          return uiCheck(h("strong", null, t("erase.how." + w.how)), input, hint);
+        }),
+      );
+      change(chosen);
+    });
+  return { box, value: () => chosen };
+}
+
+/** What a person would type for the way: shown under the choice */
+const eraseCommandOf = (how, path) => ({ zeros: `dd if=/dev/zero of=${path} bs=4M`, discard: `blkdiscard -f ${path}`, ata: `hdparm --security-set-pass … ${path}; hdparm --security-erase-enhanced … ${path}`, nvme: `nvme format ${path} --ses=1` })[how] ?? `wipefs -a ${path}`;
+
+/** Erases a disk and leaves it empty: quickly, with every block written over, or by the disk's own controller */
 function wipeDialog(disk) {
   const holds = disk.volumes.filter((v) => v.fstype);
   const leaving = disk.volumes.flatMap((v) => v.mounts);
-  const thorough = h("input", { type: "checkbox" });
   const typed = h("input", { type: "text", autocomplete: "off", spellcheck: false, placeholder: disk.name });
   const password = h("input", { type: "password", autocomplete: "current-password" });
   const cmd = h("div");
@@ -489,14 +558,15 @@ function wipeDialog(disk) {
   let dialog;
   const go = button(t("mounting.wipeGo"), { class: "danger", disabled: true });
   const check = () => {
-    put(cmd, uiCommand(thorough.checked ? `dd if=/dev/zero of=${disk.path} bs=4M` : `wipefs -a ${disk.path}`));
+    put(cmd, uiCommand(eraseCommandOf(how.value(), disk.path)));
     go.disabled = typed.value.trim() !== disk.name || !password.value;
   };
-  for (const input of [thorough, typed, password]) input.addEventListener("input", check);
+  const how = eraseChoice(disk, ["quick", "zeros", "discard", "ata", "nvme"], () => check());
+  for (const input of [typed, password]) input.addEventListener("input", check);
   go.onclick = diskAction(
     () => dialog,
     slot,
-    () => api("POST", `/api/disks/${disk.name}/wipe`, { serial: disk.serial, size: disk.size, thorough: thorough.checked, password: password.value, confirm: typed.value.trim() }),
+    () => api("POST", `/api/disks/${disk.name}/wipe`, { serial: disk.serial, size: disk.size, how: how.value(), password: password.value, confirm: typed.value.trim() }),
     (data) => {
       dialog.close();
       jobDialog(data.job, "wipe", diskTitle(disk), async () => {
@@ -511,7 +581,7 @@ function wipeDialog(disk) {
     h("p", { class: "muted small" }, diskMeta(disk)),
     erasesNotice(t(holds.length ? "mounting.formatErases" : "mounting.formatEmpty"), holds, leaving),
     h("p", { class: "muted" }, t("mounting.wipeLead")),
-    uiCheck(h("strong", null, t("mounting.wipeThorough")), thorough, t(disk.rotational ? "mounting.wipeThoroughHint" : "mounting.wipeThoroughFlash")),
+    uiField(t("erase.how"), how.box),
     field(t("mounting.typeName", { name: disk.name }), typed),
     field(t("account.password"), password, t("mounting.passwordHint")),
     cmd,
@@ -532,10 +602,13 @@ function writeTestDialog(disk) {
   const go = button(t("surface.writeButton"), { class: "danger", disabled: true });
   const check = () => (go.disabled = typed.value.trim() !== disk.name || !password.value);
   for (const input of [typed, password]) input.addEventListener("input", check);
+  // the disk's own erase (or TRIM) first, so a flash disk starts from free blocks and its controller sorts out
+  // what does not keep data; on a disk with something on it the choice is also the decision to erase it
+  const how = eraseChoice(disk, ["quick", "discard", "ata", "nvme"], () => {});
   go.onclick = diskAction(
     () => dialog,
     slot,
-    () => api("POST", `/api/disks/${disk.name}/writetest`, { serial: disk.serial, size: disk.size, password: password.value, confirm: typed.value.trim() }),
+    () => api("POST", `/api/disks/${disk.name}/writetest`, { serial: disk.serial, size: disk.size, erase: how.value(), password: password.value, confirm: typed.value.trim() }),
     async () => {
       dialog.close();
       setDisks(await api("GET", "/api/disks").catch(() => state.disks));
@@ -548,6 +621,7 @@ function writeTestDialog(disk) {
     h("p", { class: "muted small" }, diskMeta(disk)),
     erasesNotice(t(holds.length ? "mounting.formatErases" : "mounting.formatEmpty"), holds, leaving),
     h("p", { class: "muted" }, t("surface.writeLead")),
+    uiField(t("erase.first"), how.box, t("erase.firstHint")),
     field(t("mounting.typeName", { name: disk.name }), typed),
     field(t("account.password"), password, t("mounting.passwordHint")),
     slot,
