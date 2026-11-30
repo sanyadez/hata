@@ -477,7 +477,7 @@ const read: Omit<Tool, "level" | "effect">[] = [
           ...(removable ? { removable: true } : {}),
           health,
           findings: found,
-          ...(smart ? { temperatureC: smart.temperature, powerOnHours: smart.powerOnHours, wearPercent: smart.wear, reallocated: smart.reallocated, pending: smart.pending, uncorrectable: smart.uncorrectable, lastSelfTest: smart.lastTest } : {}),
+          ...(smart ? { temperatureC: smart.temperature, powerOnHours: smart.powerOnHours, wearPercent: smart.wear, reallocated: smart.reallocated, pending: smart.pending, uncorrectable: smart.uncorrectable, writeFailures: smart.programFails, eraseFailures: smart.eraseFails, reportedReadErrors: smart.reported, errorLog: smart.errorLog, failingAttributes: smart.failingNow, lastSelfTest: smart.lastTest } : {}),
           checkedAt: when(checkedAt),
           volumes: volumes.map((v) => ({ name: v.name, fileSystem: v.fstype, label: v.label, sizeBytes: v.size, mountedAt: v.mounts })),
         })),

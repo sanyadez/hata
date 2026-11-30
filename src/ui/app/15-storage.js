@@ -97,17 +97,34 @@ function diskDialog(name) {
       s &&
         uiFacts([
           s.passed != null && value(t("disks.value.passed"), "", t(s.passed ? "disks.value.passedYes" : "disks.value.passedNo"), !s.passed),
+          count("programFails", s.programFails),
+          count("eraseFails", s.eraseFails),
           count("reallocated", s.reallocated),
           count("pending", s.pending),
           count("uncorrectable", s.uncorrectable),
+          count("reported", s.reported),
           count("media", s.mediaErrors),
           count("crc", s.crc),
+          s.errorLog != null && value(t("disks.value.errorLog"), moved("errorLog") || t("disks.value.errorLogHint"), String(s.errorLog)),
           s.wear != null && value(t("disks.value.wear"), t("disks.value.wearHint"), s.wear + "%", s.wear >= 90),
           s.spare && value(t("disks.value.spare"), t("disks.value.spareHint", { n: s.spare.threshold }), s.spare.left + "%", s.spare.left < s.spare.threshold),
           s.temperature != null && value(t("disks.value.temperature"), disk.hottest && disk.hottest.value > s.temperature ? t("disks.value.hottest", { n: disk.hottest.value, date: shortDate(disk.hottest.at) }) : "", s.temperature + " °C", disk.findings.some((f) => f.code === "hot")),
           s.powerOnHours != null && value(t("disks.value.powerOn"), t("disks.value.powerOnHint", { hours: s.powerOnHours, cycles: s.powerCycles ?? "—" }), powerOnTime(s.powerOnHours)),
           value(t("disks.value.lastTest"), last ? t("disks.value.testWhen", { type: has("disks.test." + last.type) ? t("disks.test." + last.type) : last.type, hours: Math.max(0, (s.powerOnHours ?? 0) - (last.hours ?? 0)) }) : "", last ? t(last.passed ? "disks.value.testPassed" : "disks.value.testFailed") : t("disks.value.testNever"), last && !last.passed),
         ]),
+      s?.attributes?.length > 0 &&
+        uiDetails(
+          t("disks.attributes.title", { n: s.attributes.length }),
+          h("p", { class: "muted small" }, t("disks.attributes.lead")),
+          uiTable(
+            ["name", "id", "value", "worst", "thresh", "raw"].map((c) => ({ label: t("disks.attributes." + c), num: c !== "name" })),
+            s.attributes.map((a) => ({
+              cells: [h("span", { class: a.failed === "now" ? "error" : null }, a.name.replace(/_/g, " "), a.failed && [" · ", t("disks.attributes." + a.failed)]), String(a.id), a.value ?? "—", a.worst ?? "—", a.thresh || "—", h("span", { class: "mono" }, a.raw)],
+              sub: `${a.raw} · ${t("disks.attributes.value")} ${a.value ?? "—"}`,
+            })),
+            { height: 36 },
+          ),
+        ),
       s && h("p", { class: "muted small" }, t("disks.test.hint")),
       disk.rotational && disk.serial && sleepBox,
       error,
@@ -942,8 +959,8 @@ function storageSection(section = "storage") {
     const leave = (path) => ({ label: t(usb ? "mounting.eject" : "mounting.disconnect") + (ours.length > 1 ? " " + path : ""), icon: "plug", run: () => disconnectDialog({ path, disk: disk.name }) });
     const copyIn = usb && state.disks.mounting?.possible && disk.volumes.some((v) => v.fstype && v.mounts.length > 0) && { label: t("copyin.button"), icon: "download", run: () => copyInDialog(disk) };
     // one button: what is first wanted of the disk as it is; the rest in "⋯"
-    const main = connectable.length > 0 ? { label: t("mounting.connect"), icon: "plus", primary: true, run: () => connectDialog(disk, connectable[0]) } : formattable ? { label: t("mounting.format") + "…", icon: "disk", run: () => formatDialog(disk) } : ours.length ? leave(ours[0]) : null;
-    const entries = [copyIn, ...ours.map(leave).filter((e) => e.label !== main?.label), formattable && main?.label !== t("mounting.format") + "…" && { label: t("mounting.format") + "…", icon: "disk", run: () => formatDialog(disk) }, { label: t("disks.details"), icon: "info", run: () => diskDialog(disk.name) }].filter(Boolean);
+    const main = connectable.length > 0 ? { label: t("mounting.connect"), icon: "plus", primary: true, run: () => connectDialog(disk, connectable[0]) } : formattable ? { label: t("mounting.format"), icon: "disk", run: () => formatDialog(disk) } : ours.length ? leave(ours[0]) : null;
+    const entries = [copyIn, ...ours.map(leave).filter((e) => e.label !== main?.label), formattable && main?.label !== t("mounting.format") && { label: t("mounting.format"), icon: "disk", run: () => formatDialog(disk) }, { label: t("disks.details"), icon: "info", run: () => diskDialog(disk.name) }].filter(Boolean);
     const percent = total ? Math.round((used / total) * 100) : null;
     return {
       onclick: () => diskDialog(disk.name),
@@ -1004,7 +1021,7 @@ function storageSection(section = "storage") {
     const usb = disk.removable || disk.transport === "usb";
     const copy = connectable.length > 0 && usb && { label: t("copyin.button"), icon: "download", run: () => copyInDialog(disk) };
     const connect = connectable.length > 0 && { label: t("mounting.connect"), icon: "plus", run: () => connectDialog(disk, connectable[0]) };
-    const format = { label: t("mounting.format") + "…", icon: "disk", run: () => formatDialog(disk) };
+    const format = { label: t("mounting.format"), icon: "disk", run: () => formatDialog(disk) };
     const main = copy || connect || format;
     return uiCard(
       { flush: true },

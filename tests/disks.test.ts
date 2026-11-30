@@ -111,7 +111,7 @@ test("parseSmart: a SATA disk", () => {
     ata_smart_self_test_log: { standard: { table: [{ type: { value: 1, string: "Short offline" }, status: { value: 0, string: "Completed without error", passed: true }, lifetime_hours: 27800 }] } },
     ata_smart_data: { self_test: { status: { value: 0, string: "completed without error", passed: true } } },
   });
-  expect(smart).toEqual({ passed: true, temperature: 36, powerOnHours: 27810, powerCycles: 120, reallocated: 8, pending: 2, uncorrectable: 0, crc: 3, mediaErrors: null, wear: null, spare: null, critical: false, lastTest: { type: "short", passed: true, hours: 27800 }, testing: null });
+  expect(smart).toEqual({ passed: true, temperature: 36, powerOnHours: 27810, powerCycles: 120, reallocated: 8, pending: 2, uncorrectable: 0, crc: 3, mediaErrors: null, programFails: null, eraseFails: null, reported: null, errorLog: null, failingNow: [], solid: false, wear: null, spare: null, critical: false, lastTest: { type: "short", passed: true, hours: 27800 }, testing: null, attributes: expect.any(Array) });
 });
 
 test("parseSmart: wear of a SATA SSD, a test that is running, a test that failed", () => {
@@ -138,7 +138,57 @@ test("parseSmart: an NVMe drive", () => {
     nvme_smart_health_information_log: { critical_warning: 0, temperature: 41, available_spare: 100, available_spare_threshold: 10, percentage_used: 3, power_cycles: 50, power_on_hours: 900, media_errors: 0 },
     nvme_self_test_log: { current_self_test_operation: { value: 1, string: "Short self-test in progress" }, current_self_test_completion_percent: 30, table: [{ self_test_code: { value: 1, string: "Short" }, self_test_result: { value: 0, string: "Completed without error" }, power_on_hours: 800 }] },
   });
-  expect(smart).toEqual({ passed: true, temperature: 41, powerOnHours: 900, powerCycles: 50, reallocated: null, pending: null, uncorrectable: null, crc: null, mediaErrors: 0, wear: 3, spare: { left: 100, threshold: 10 }, critical: false, lastTest: { type: "short", passed: true, hours: 800 }, testing: 70 });
+  expect(smart).toEqual({ passed: true, temperature: 41, powerOnHours: 900, powerCycles: 50, reallocated: null, pending: null, uncorrectable: null, crc: null, mediaErrors: 0, programFails: null, eraseFails: null, reported: null, errorLog: null, failingNow: [], attributes: [], solid: true, wear: 3, spare: { left: 100, threshold: 10 }, critical: false, lastTest: { type: "short", passed: true, hours: 800 }, testing: 70 });
+});
+
+test("parseSmart: a failing SSD that says PASSED (BR 256GB, as smartctl -x gave it)", () => {
+  const smart = parseSmart({
+    smart_status: { passed: true },
+    rotation_rate: 0,
+    ata_smart_attributes: {
+      table: [
+        attr(5, "Reallocated_Sector_Ct", 0),
+        attr(172, "Unknown_Attribute", 1),
+        attr(175, "Program_Fail_Count_Chip", 9),
+        attr(181, "Program_Fail_Cnt_Total", 649),
+        attr(187, "Reported_Uncorrect", 9),
+        attr(196, "Reallocated_Event_Count", 0),
+        attr(199, "UDMA_CRC_Error_Count", 0),
+      ],
+    },
+    ata_smart_error_log: { extended: { revision: 1, sectors: 1, count: 2 } },
+  })!;
+  expect(smart.programFails).toBe(649);
+  expect(smart.eraseFails).toBeNull();
+  expect(smart.reported).toBe(9);
+  expect(smart.errorLog).toBe(2);
+  expect(smart.attributes.map((a) => a.id)).toEqual([5, 172, 175, 181, 187, 196, 199]);
+  expect(smart.attributes[3]).toEqual({ id: 181, name: "Program_Fail_Cnt_Total", value: 100, worst: 100, thresh: 0, raw: "649", failed: null });
+  // the disk's "PASSED" does not make it sound
+  expect(verdict(smart, false)).toEqual([
+    { code: "programFails", severity: "danger", n: 649 },
+    { code: "reported", severity: "warn", n: 9 },
+  ]);
+  // a few refusals are a warning; 187 of another maker's meaning is not read
+  expect(verdict({ ...smart, programFails: 3, reported: null }, false)).toEqual([{ code: "programFails", severity: "warn", n: 3 }]);
+  expect(parseSmart({ smart_status: { passed: true }, ata_smart_attributes: { table: [attr(187, "Unknown_Attribute", 50)] } })!.reported).toBeNull();
+  // HGST packs it: 0xB00000002 is 2
+  expect(parseSmart({ smart_status: { passed: true }, ata_smart_attributes: { table: [attr(187, "Reported_Uncorrect", 47244705794)] } })!.reported).toBe(2);
+});
+
+test("parseSmart: an attribute at its limit is a failing disk", () => {
+  const smart = parseSmart({
+    smart_status: { passed: false },
+    ata_smart_attributes: { table: [{ ...attr(5, "Reallocated_Sector_Ct", 2000, 5), thresh: 10, when_failed: "now" }, { ...attr(10, "Spin_Retry_Count", 1, 100), when_failed: "past" }] },
+    ata_smart_error_log: { summary: { count: 14 } },
+  })!;
+  expect(smart.failingNow).toEqual(["Reallocated_Sector_Ct"]);
+  expect(smart.attributes[1].failed).toBe("past");
+  expect(smart.errorLog).toBe(14);
+  expect(verdict(smart, true).slice(0, 2)).toEqual([
+    { code: "failing", severity: "danger" },
+    { code: "attribute", severity: "danger", name: "Reallocated_Sector_Ct" },
+  ]);
 });
 
 test("parseSmart: nothing to read is null", () => {
@@ -146,7 +196,7 @@ test("parseSmart: nothing to read is null", () => {
   expect(parseSmart({ smartctl: { exit_status: 4 }, device: { name: "/dev/sda" }, smart_support: { available: false } })).toBeNull();
 });
 
-const healthy: Smart = { passed: true, temperature: 35, powerOnHours: 1000, powerCycles: 10, reallocated: 0, pending: 0, uncorrectable: 0, crc: 4, mediaErrors: null, wear: null, spare: null, critical: false, lastTest: null, testing: null };
+const healthy: Smart = { passed: true, temperature: 35, powerOnHours: 1000, powerCycles: 10, reallocated: 0, pending: 0, uncorrectable: 0, crc: 4, mediaErrors: null, programFails: null, eraseFails: null, reported: null, errorLog: null, failingNow: [], attributes: [], wear: null, spare: null, critical: false, lastTest: null, testing: null };
 
 test("verdict: what counts against a disk", () => {
   expect(verdict(healthy, true)).toEqual([]);
@@ -188,7 +238,7 @@ test("attention: one line per disk in trouble, about the worst it reports", () =
   ]);
 });
 
-const reading = (patch: Partial<Smart> = {}): Smart => ({ passed: true, temperature: 30, powerOnHours: 100, powerCycles: 5, reallocated: 0, pending: 0, uncorrectable: 0, crc: 0, mediaErrors: null, wear: null, spare: null, critical: false, lastTest: null, testing: null, ...patch });
+const reading = (patch: Partial<Smart> = {}): Smart => ({ passed: true, temperature: 30, powerOnHours: 100, powerCycles: 5, reallocated: 0, pending: 0, uncorrectable: 0, crc: 0, mediaErrors: null, programFails: null, eraseFails: null, reported: null, errorLog: null, failingNow: [], attributes: [], wear: null, spare: null, critical: false, lastTest: null, testing: null, ...patch });
 const DAY = 24 * 3600_000;
 
 test("remember: a counter is logged when first seen and at every change, and its growth is news once a day", () => {
