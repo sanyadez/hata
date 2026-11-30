@@ -31,7 +31,8 @@ import { discover as discoverPlaces, installFor as installPlaceTools, listPlaces
 import { answers, networkMountOf } from "./netroom";
 import { stayingVersion, updateWords } from "./updatewords";
 import { addShare, changeShare, installSamba, listShares, refreshShares, removeShare, shareTrouble, writingNow } from "./shares";
-import { checkDisks, diskHealth, installTool, listDisks, startDisks, startSelfTest } from "./disks";
+import { checkDisks, diskHealth, forgetHistory, installTool, listDisks, startDisks, startSelfTest } from "./disks";
+import { mayReadSurface, readSurface } from "./surface";
 import { lookAtPools, noteTypes, poolCheck, poolClear, PoolError, poolsReport, poolsTrouble } from "./raid";
 import { fills, measureFills, startFills } from "./fills";
 import { checkImages, imagesStatus, startImages } from "./images";
@@ -1747,7 +1748,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   const storage = async (more: Record<string, unknown> = {}) => {
     const listed = await listDisks();
     // long work on a disk, so a page opened meanwhile can follow it and stop it
-    const work = listJobs().find((j) => j.app === "" && j.status === "running" && ["format", "fsck", "wipe", "pool", "resize"].includes(j.kind));
+    const work = listJobs().find((j) => j.app === "" && j.status === "running" && ["format", "fsck", "wipe", "pool", "resize", "surface"].includes(j.kind));
     const working = work ? { id: work.id, kind: work.kind, target: work.target ?? "", stoppable: !!work.stoppable, line: work.log.at(-1) ?? "" } : null;
     noteTypes([...new Set(listed.disks.flatMap((d) => d.volumes.map((v) => v.fstype)))]);
     // which apps use a folder of the data folder: their folders outside AppData
@@ -1757,7 +1758,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   const refused = (failure: Extract<Outcome, { error: string }>) => fail(400, failure.error, { message: failure.message ?? "", ...(failure.needs ?? {}) });
   // a long piece of work on a disk: answered at once with the job the page then follows
   // `canStop` — the page offers "Stop"; `work` gets the signal
-  const diskJob = (kind: "format" | "fsck" | "wipe" | "pool" | "resize", target: string, by: string, work: (log: (line: string) => void, stop?: AbortSignal) => Promise<void>, started: (job: Job) => void = () => {}, canStop = false) => {
+  const diskJob = (kind: "format" | "fsck" | "wipe" | "pool" | "resize" | "surface", target: string, by: string, work: (log: (line: string) => void, stop?: AbortSignal) => Promise<void>, started: (job: Job) => void = () => {}, canStop = false) => {
     try {
       const stopper = new AbortController();
       const job = startJob("", kind, by, (log) => work(log, canStop ? stopper.signal : undefined), true);
@@ -2104,6 +2105,25 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   // the answer does not wait for the measuring: the page asks again while it runs
   if (path === "/api/disks/fills" && method === "POST") {
     void measureFills();
+    return storage();
+  }
+  // the whole surface read, nothing written: a job the page follows and may stop
+  const diskSurface = /^\/api\/disks\/([A-Za-z0-9_-]+)\/surface$/.exec(path);
+  if (diskSurface && method === "POST") {
+    const data = await body(req);
+    const may = await mayReadSurface(diskSurface[1]!, { serial: String(data.serial ?? ""), size: Number(data.size) });
+    if ("error" in may) return fail(may.error === "disk.unknown" ? 404 : 400, may.error);
+    return diskJob("surface", diskSurface[1]!, user.name, async (log, stop) => {
+      const found = await readSurface(may.disk, user.name, log, stop);
+      const job = listJobs().find((j) => j.kind === "surface" && j.status === "running" && j.target === diskSurface[1]);
+      if (job) job.result = found;
+    }, (job) => void (job.title = may.disk.model || may.disk.name), true);
+  }
+  // Hata forgets what it kept of the disk's past and counts from now
+  const diskForget = /^\/api\/disks\/([A-Za-z0-9_-]+)\/forget$/.exec(path);
+  if (diskForget && method === "POST") {
+    const failed = await forgetHistory(diskForget[1]!);
+    if (failed) return fail(404, failed);
     return storage();
   }
   const diskTest = /^\/api\/disks\/([A-Za-z0-9_-]+)\/test$/.exec(path);

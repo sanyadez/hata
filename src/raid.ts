@@ -444,7 +444,12 @@ async function readZfs(): Promise<Pool[]> {
 
 async function readBtrfs(mounts: ReturnType<typeof mounted>): Promise<Pool[]> {
   if (!has("btrfs")) return [];
-  const shown = await run(["btrfs", "filesystem", "show", "--raw"], 20_000);
+  // asked by the file systems udev knows of: a plain "show" opens every disk, and waits on one busy with a long read
+  const known = await run(["lsblk", "-n", "-r", "-o", "FSTYPE,UUID"], 10_000);
+  const uuids = [...new Set(known.out.split("\n").map((l) => l.trim().split(" ")).filter(([type, uuid]) => type === "btrfs" && uuid).map(([, uuid]) => uuid!))];
+  if (!uuids.length) return [];
+  const each = await Promise.all(uuids.map((uuid) => run(["btrfs", "filesystem", "show", "--raw", uuid], 20_000)));
+  const shown = { code: each.every((r) => r.code === 0) ? 0 : 1, out: each.map((r) => r.out).join("\n") };
   if (shown.code !== 0 && !shown.out) return [];
   const out: Pool[] = [];
   for (const fs of parseBtrfsShow(shown.out)) {

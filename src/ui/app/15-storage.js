@@ -65,6 +65,69 @@ function diskDialog(name) {
     paintSleep(disk, null);
     paintSleep(disk, (await api("GET", "/api/power").catch(() => null))?.sleep ?? { tool: true, disks: {} });
   };
+  // reading the whole surface: what runs keeps its place across the window's redraws
+  const surfaceRun = h("div", { class: "stack-s" });
+  let surfaceJob = null;
+  const followSurface = async (id) => {
+    surfaceJob = id;
+    const where = h("p", { class: "muted small" });
+    const out = uiOutput("", { tone: "light" });
+    put(surfaceRun, uiLine([h("p", { class: "with-icon grow" }, icon("refresh"), t("surface.running")), stopButton(id)]), where, uiDetails(t("surface.log"), out));
+    paint();
+    await followJob(id, (line) => {
+      if (/^\s+[\d.]+ GB of [\d.]+ GB$/.test(line)) where.textContent = line.trim();
+      else out.append(line + "\n");
+    });
+    surfaceJob = null;
+    put(surfaceRun);
+    setDisks(await api("GET", "/api/disks").catch(() => state.disks));
+    paint();
+  };
+  const startSurface = async (disk, e) => {
+    error.textContent = "";
+    const el = e.currentTarget;
+    el.disabled = true;
+    try {
+      void followSurface((await api("POST", `/api/disks/${name}/surface`, { serial: disk.serial, size: disk.size })).job);
+    } catch (err) {
+      error.textContent = errorText(err);
+      el.disabled = false;
+    }
+  };
+  const forgetDialog = (disk) =>
+    confirmAction({
+      title: t("disks.forget.title", { disk: diskTitle(disk) }),
+      lead: t("disks.forget.lead"),
+      label: t("disks.forget"),
+      kind: "primary",
+      iconName: "refresh",
+      run: async () => setDisks(await api("POST", `/api/disks/${name}/forget`)),
+    });
+  const SURFACE_TONE = { fine: "ok", slowSpots: "warn", stopped: "info", grew: "warn", kernel: "warn", unreadable: "bad", gone: "bad", stuck: "bad" };
+  const gbOf = (b) => t("surface.gb", { n: (b / 1e9).toFixed(b >= 1e11 ? 0 : 1) });
+  const surfaceSection = (disk) => {
+    const r = disk.surface;
+    const speeds = r ? r.points.map((p) => p.mbps).filter((v) => v != null) : [];
+    const done = !surfaceJob && r;
+    return h(
+      "div",
+      { class: "stack-s" },
+      uiSubhead({ title: t("surface.title"), lead: t("surface.lead") }),
+      surfaceJob && surfaceRun,
+      done && uiNotice({ tone: SURFACE_TONE[r.verdict] ?? "info", text: t("surface.verdict." + r.verdict, { n: r.bad.length }) }),
+      ...(done
+        ? uiFacts([
+            [t("surface.when"), t("surface.whenValue", { when: ago(r.at), done: gbOf(r.done), size: gbOf(r.size), minutes: r.minutes })],
+            speeds.length > 0 && [t("surface.speed"), t("surface.speedValue", { avg: Math.round(speeds.reduce((a, b) => a + b, 0) / speeds.length), min: Math.round(Math.min(...speeds)) })],
+            r.bad.length > 0 && [t("surface.bad"), h("span", { class: "error" }, r.bad.slice(0, 6).map((b) => `${(b.from / 1e9).toFixed(1)}–${(b.to / 1e9).toFixed(1)}`).join(", ") + (r.bad.length > 6 ? " …" : "") + " " + t("surface.gbUnit"))],
+            ...Object.entries(r.grew).map(([k, n]) => [t("surface.grewOf", { what: t("disks.value." + (k === "mediaErrors" ? "media" : k)) }), h("strong", { class: k === "crc" || k === "errorLog" ? null : "error" }, "+" + n)]),
+          ])
+        : []),
+      done && speeds.length > 1 && uiLineChart(r.points.map((p) => ({ t: p.at, mbps: p.mbps, temp: p.temp })), [{ colour: 1, label: t("surface.mbps"), value: (p) => p.mbps, show: (v, p) => `${Math.round(v)} MB/s` + (p.temp != null ? ` · ${p.temp} °C` : "") }], { label: t("surface.chart"), fmt: (v) => String(Math.round(v)), xfmt: gbOf, height: 140 }),
+      done && r.kernel.length > 0 && uiDetails(t("surface.kernel", { n: r.kernel.length }), uiOutput(r.kernel.join("\n"), { tone: "light" })),
+      !surfaceJob && uiLine([oneAndMore(button(t(r ? "surface.again" : "surface.go"), { class: "small", onclick: (e) => startSurface(disk, e) }, "search"), [{ label: t("disks.forget"), icon: "refresh", run: () => forgetDialog(disk) }], "small")], { end: true }),
+    );
+  };
   const test = (type) => async (e) => {
     error.textContent = "";
     e.currentTarget.disabled = true;
@@ -129,6 +192,7 @@ function diskDialog(name) {
       disk.rotational && disk.serial && sleepBox,
       error,
       s && h("footer", null, h("span", { class: "muted small" }, disk.checkedAt ? t("disks.checked", { when: ago(disk.checkedAt) }) : ""), button(t("disks.test.runShort"), { disabled: s.testing != null, onclick: test("short") }), button(t("disks.test.runLong"), { disabled: s.testing != null, onclick: test("long") })),
+      surfaceSection(disk),
       state.disks.mounting?.possible &&
         h(
           "div",
@@ -164,6 +228,9 @@ function diskDialog(name) {
   paint();
   const disk = state.disks?.disks.find((d) => d.name === name);
   if (disk?.rotational && disk.serial) void loadSleep(disk);
+  // a read of the surface already under way (started here before, or from another device) is followed
+  const working = state.disks?.working;
+  if (working?.kind === "surface" && working.target === name) void followSurface(working.id);
 }
 
 // --- Putting a disk to use ---------------------------------------------------------------------------

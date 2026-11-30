@@ -859,8 +859,9 @@ const uiReadout = (text, tail = null) => h("div", { class: "ui-readout" }, h("p"
 /**
  * A line chart of points over time: thin lines, one shared y-axis from zero, a crosshair that snaps to the
  * nearest point with every series in its readout. Series carry `colour` (1, 2; an older `cls` "s1" / "s2" reads the same) and `value`.
+ * `xfmt` words a point's `t` when it is not a time (a place on a disk).
  */
-function uiLineChart(points, series, { max = null, fmt, label, height = 150, head = true }) {
+function uiLineChart(points, series, { max = null, fmt, label, height = 150, head = true, xfmt = null }) {
   // the colour of a series: ui-c1, ui-c2
   const key = (s) => "ui-c" + (s.colour ?? (Number(/(\d+)$/.exec(String(s.cls ?? ""))?.[1]) || 1));
   const box = h("div", { class: "ui-chart" });
@@ -890,7 +891,7 @@ function uiLineChart(points, series, { max = null, fmt, label, height = 150, hea
     for (let i = 0; i <= 3; i++) {
       const t = t0 + (span * i) / 3;
       const d = new Date(t);
-      svg.append(el("text", { class: "ui-chart-axis", x: x(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === 3 ? "end" : "middle" }, span > 2 * 86400_000 ? d.toLocaleDateString(state.lang, { day: "numeric", month: "short" }) : d.toLocaleTimeString(state.lang, { hour: "2-digit", minute: "2-digit" })));
+      svg.append(el("text", { class: "ui-chart-axis", x: x(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === 3 ? "end" : "middle" }, xfmt ? xfmt(t) : span > 2 * 86400_000 ? d.toLocaleDateString(state.lang, { day: "numeric", month: "short" }) : d.toLocaleTimeString(state.lang, { hour: "2-digit", minute: "2-digit" })));
     }
     for (const s of series) {
       let d = "";
@@ -926,7 +927,7 @@ function uiLineChart(points, series, { max = null, fmt, label, height = 150, hea
         dots[i].setAttribute("visibility", v == null ? "hidden" : "visible");
         if (v != null) (dots[i].setAttribute("cx", x(p.t)), dots[i].setAttribute("cy", y(v)));
       });
-      put(tip, h("div", { class: "muted small" }, dateTime(p.t)), series.map((s) => h("div", { class: "small" }, h("i", { class: "ui-chart-key " + key(s) }), s.label, ": ", h("strong", null, s.value(p) == null ? "—" : (s.show ?? fmt)(s.value(p), p)))));
+      put(tip, h("div", { class: "muted small" }, xfmt ? xfmt(p.t) : dateTime(p.t)), series.map((s) => h("div", { class: "small" }, h("i", { class: "ui-chart-key " + key(s) }), s.label, ": ", h("strong", null, s.value(p) == null ? "—" : (s.show ?? fmt)(s.value(p), p)))));
       tip.hidden = false;
       const left = (x(p.t) / W) * r.width;
       tip.style.left = Math.min(Math.max(0, left + 12), r.width - tip.offsetWidth) + "px";

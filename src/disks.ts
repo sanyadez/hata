@@ -359,7 +359,31 @@ export interface DiskRecord {
   /** When a counter last grew — the news of the "needs attention" item */
   grew?: number;
   hottest?: Change;
+  /** The last read (or write) of the whole surface */
+  surface?: SurfaceResult;
 }
+
+/** What a look over the whole surface found; made by surface.ts, kept here with the disk */
+export interface SurfaceResult {
+  kind: "read";
+  at: number;
+  /** How it ended */
+  verdict: SurfaceVerdict;
+  size: number;
+  /** Bytes looked at before it ended */
+  done: number;
+  minutes: number;
+  /** Speed along the disk: where (bytes from its start) and MB/s there; the temperature when it was read */
+  points: { at: number; mbps: number | null; temp: number | null }[];
+  /** Pieces that could not be read: from, to (bytes) */
+  bad: { from: number; to: number }[];
+  /** How the disk's own counters moved during it */
+  grew: Partial<Record<Counter, number>>;
+  /** What the kernel said of the disk meanwhile */
+  kernel: string[];
+}
+
+export type SurfaceVerdict = "fine" | "slowSpots" | "grew" | "kernel" | "unreadable" | "gone" | "stuck" | "stopped";
 
 const LOG_KEEPS = 40;
 const DAY_MS = 24 * 3600_000;
@@ -369,7 +393,7 @@ const DAY_MS = 24 * 3600_000;
  * day: a dying disk moves its counters with every reading. Connection errors are a cable — logged, no news.
  */
 export function remember(old: DiskRecord | undefined, smart: Smart | null, now: number): DiskRecord {
-  const record: DiskRecord = { smart, at: now, log: { ...old?.log }, ...(old?.grew ? { grew: old.grew } : {}), ...(old?.hottest ? { hottest: old.hottest } : {}) };
+  const record: DiskRecord = { smart, at: now, log: { ...old?.log }, ...(old?.grew ? { grew: old.grew } : {}), ...(old?.hottest ? { hottest: old.hottest } : {}), ...(old?.surface ? { surface: old.surface } : {}) };
   if (!smart) return record;
   for (const counter of COUNTERS) {
     const value = smart[counter];
@@ -389,6 +413,7 @@ export function remember(old: DiskRecord | undefined, smart: Smart | null, now: 
 
 export interface DiskReport extends Disk {
   smart: Smart | null;
+  surface: SurfaceResult | null;
   health: Health;
   findings: Finding[];
   /** When SMART was last read */
@@ -521,7 +546,7 @@ const report = (seen: Disk): DiskReport => {
   const solid = reading?.smart?.solid;
   const disk = solid == null ? seen : { ...seen, rotational: !solid };
   const findings = reading?.smart ? verdict(reading.smart, disk.rotational, settings.storage.smart) : null;
-  return { ...disk, smart: reading?.smart ?? null, health: healthOf(findings), findings: findings ?? [], checkedAt: reading?.at ?? null, log: reading?.log ?? {}, grew: reading?.grew ?? null, hottest: reading?.hottest ?? null };
+  return { ...disk, smart: reading?.smart ?? null, health: healthOf(findings), findings: findings ?? [], checkedAt: reading?.at ?? null, surface: reading?.surface ?? null, log: reading?.log ?? {}, grew: reading?.grew ?? null, hottest: reading?.hottest ?? null };
 };
 
 /** The disks as last seen, with their health — for the "needs attention" list */
@@ -550,6 +575,45 @@ export async function listDisks(): Promise<{ disks: DiskReport[]; mounts: MountR
   const disks = known.map(report).map((disk) => ({ ...disk, volumes: disk.volumes.map((v) => ({ ...v, ...((v.mounts[0] && usage(v.mounts[0])) || {}) })) }));
   const state: ToolState = outOfReach(known) ? "denied" : smartctl() ? (tool === "missing" ? "ok" : tool) : "missing";
   return { disks, mounts, tool: state, install: state === "missing" ? installCommand(PACKAGE) : "", limits: settings.storage.smart };
+}
+
+const saveRecords = () => {
+  try {
+    writeJsonAtomic(FILE, records);
+  } catch (e) {
+    console.error("Could not save the disks' readings:", e instanceof Error ? e.message : e);
+  }
+};
+
+/** Reads one disk's SMART now (waking it), keeps it, and gives it back; null when it says nothing or is gone */
+export async function smartNow(disk: Disk): Promise<Smart | null> {
+  const bin = smartctl();
+  if (!bin || !existsSync(disk.path)) return null;
+  const outcome = await readSmart(bin, disk, true);
+  if (typeof outcome === "string" || !outcome.smart) return null;
+  records[idOf(disk)] = remember(records[idOf(disk)], outcome.smart, Date.now());
+  saveRecords();
+  return outcome.smart;
+}
+
+/** Keeps what a look over the surface found */
+export function noteSurface(disk: Pick<Disk, "serial" | "name">, result: SurfaceResult): void {
+  const id = idOf(disk);
+  records[id] = { ...(records[id] ?? { smart: null, at: Date.now(), log: {} }), surface: result };
+  saveRecords();
+}
+
+/**
+ * Hata forgets what it kept of a disk's past — how the counters moved, the hottest reading, the last look
+ * over the surface — and counts from the reading of now. What the disk itself counts stays: no one can reset that.
+ */
+export async function forgetHistory(name: string): Promise<string | null> {
+  const disk = known.find((d) => d.name === name);
+  if (!disk) return "disk.unknown";
+  delete records[idOf(disk)];
+  saveRecords();
+  await checkDisks(true, (d) => d.name === name);
+  return null;
 }
 
 /** Starts the disk's own self-test; the outcome shows up in its SMART data when it is done */
