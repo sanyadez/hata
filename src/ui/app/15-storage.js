@@ -171,6 +171,8 @@ function diskDialog(name) {
           canTend(disk, v) && { label: t("mounting.rename"), icon: "edit", run: () => (dialog.close(), labelDialog(disk, v)) },
           v.kind === "part" && changeable(disk).volumes.includes(v.path) && RESIZABLE.includes(fsFamily(v.fstype)) && { label: t("resize.button"), icon: "sliders", run: () => (dialog.close(), resizeDialog(disk, v)) },
           v.kind === "part" && disk.volumes.length > 1 && changeable(disk).volumes.includes(v.path) && { label: t("mounting.format"), icon: "disk", run: () => (dialog.close(), formatDialog(disk, v)) },
+          v.kind === "part" && !v.swap && { label: t("image.save"), icon: "download", run: () => (dialog.close(), imageDialog(disk, v)) },
+          v.kind === "part" && changeable(disk).volumes.includes(v.path) && { label: t("image.restore"), icon: "upload", run: () => (dialog.close(), restoreImageDialog(disk, v)) },
           v.kind === "part" && changeable(disk).volumes.includes(v.path) && { label: t("partDelete.button"), icon: "trash", danger: true, run: () => (dialog.close(), deletePartDialog(disk, v)) },
         ],
         "small",
@@ -215,7 +217,9 @@ function diskDialog(name) {
       uiSubhead({ title: t("mounting.title"), lead: layout && layout.length ? t("mounting.mapLead") : null }),
       uiDiskMap(pieces, { selected: picked, pick, label: t("mounting.mapLabel", { disk: diskTitle(disk) }) }),
       ...pieces.map(row),
-      changeable(disk).whole ? h("footer", null, h("span", { class: "muted small" }, t("mounting.formatHint")), oneAndMore(button(t("mounting.formatDisk"), { onclick: () => (dialog.close(), formatDialog(disk)) }), [{ label: t("mounting.wipe"), icon: "trash", danger: true, run: () => (dialog.close(), wipeDialog(disk)) }])) : h("p", { class: "muted small" }, t("mounting.blocked." + (state.disks.mounting.blockers[disk.name]?.[0] ?? "mounted"))),
+      changeable(disk).whole
+        ? h("footer", null, h("span", { class: "muted small" }, t("mounting.formatHint")), oneAndMore(button(t("mounting.formatDisk"), { onclick: () => (dialog.close(), formatDialog(disk)) }), [disk.volumes.some((v) => v.kind === "part") && { label: t("image.saveDisk"), icon: "download", run: () => (dialog.close(), imageDialog(disk)) }, { label: t("image.restoreDisk"), icon: "upload", run: () => (dialog.close(), restoreImageDialog(disk)) }, { label: t("mounting.wipe"), icon: "trash", danger: true, run: () => (dialog.close(), wipeDialog(disk)) }]))
+        : [h("p", { class: "muted small" }, t("mounting.blocked." + (state.disks.mounting.blockers[disk.name]?.[0] ?? "mounted"))), disk.volumes.some((v) => v.kind === "part") && uiLine([button(t("image.saveDisk"), { class: "small", onclick: () => (dialog.close(), imageDialog(disk)) }, "download")], { end: true })],
     );
   };
   const paint = () => {
@@ -545,6 +549,124 @@ function writeTestDialog(disk) {
     erasesNotice(t(holds.length ? "mounting.formatErases" : "mounting.formatEmpty"), holds, leaving),
     h("p", { class: "muted" }, t("surface.writeLead")),
     field(t("mounting.typeName", { name: disk.name }), typed),
+    field(t("account.password"), password, t("mounting.passwordHint")),
+    slot,
+    h("footer", null, closeButton(() => dialog, t("common.cancel")), go),
+  );
+}
+
+/** "WDC WD5000LPVX 2026-11-30" — the same as the server makes */
+const imageNameOf = (text) => (text.normalize("NFKD").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "disk") + "-" + new Date().toISOString().slice(0, 10);
+
+/** Saves an image of a whole disk (its table and every partition) or of one partition into a folder; nothing on the disk changes */
+function imageDialog(disk, volume = null) {
+  const parts = volume ? [volume] : disk.volumes.filter((v) => v.kind === "part");
+  // what will be read: the room in use of a file system Hata's tools know, the whole partition of the rest
+  const known = (v) => v.fstype === "swap" || v.swap ? 0 : fsFamily(v.fstype) && v.total ? v.used : v.size;
+  const estimate = parts.reduce((sum, v) => sum + known(v), 0);
+  const unsure = parts.some((v) => fsFamily(v.fstype) && !v.total);
+  const where = h("input", { type: "text", value: "", placeholder: "/mnt/backup", spellcheck: false, autocomplete: "off" });
+  const name = h("input", { type: "text", value: imageNameOf(volume ? `${disk.model || disk.name} ${volume.label || volume.name}` : disk.model || disk.name), maxlength: 80, spellcheck: false });
+  const rescue = h("input", { type: "checkbox" });
+  const slot = h("div");
+  let dialog;
+  const go = button(t("image.go"), { class: "primary", disabled: true });
+  const check = () => (go.disabled = !where.value.trim().startsWith("/") || !name.value.trim());
+  for (const input of [where, name]) input.addEventListener("input", check);
+  const choose = button(t("image.choose"), { class: "small", onclick: () => folderPicker({ title: t("image.chooseTitle"), start: where.value.trim() || "/mnt", confirmLabel: t("image.chooseHere"), action: (path) => ((where.value = path), check()) }) }, "folder");
+  go.onclick = diskAction(
+    () => dialog,
+    slot,
+    () => api("POST", `/api/disks/${disk.name}/image`, { serial: disk.serial, size: disk.size, part: volume?.path ?? "", dir: where.value.trim(), name: name.value.trim(), rescue: rescue.checked }),
+    (data) => {
+      dialog.close();
+      jobDialog(data.job, "image", volume ? volume.label || volume.name : diskTitle(disk), () => toast(t("image.done")));
+    },
+  );
+  dialog = openDialog(
+    "wide",
+    h("h2", null, volume ? t("image.titlePart", { name: volume.label || volume.name }) : t("image.title", { disk: diskTitle(disk) })),
+    h("p", { class: "muted small" }, volume ? [volume.name, volume.fstype, bytes(volume.size), diskTitle(disk)].filter(Boolean).join(" · ") : diskMeta(disk)),
+    h("p", { class: "muted" }, t(volume ? "image.leadPart" : "image.lead")),
+    uiFacts(parts.map((v) => [h("span", null, h("span", { class: "mono" }, v.name), h("div", { class: "muted small" }, [bytes(v.size), v.fstype || t("mounting.noFs"), v.label].filter(Boolean).join(" · "))), h("span", { class: "muted small" }, t(v.fstype === "swap" || v.swap ? "image.how.swap" : fsFamily(v.fstype) ? "image.how.used" : "image.how.raw"))])),
+    h("p", { class: "muted small" }, t(unsure ? "image.estimateUnsure" : "image.estimate", { size: bytes(estimate) })),
+    parts.some((v) => v.mounts.length) && uiNotice({ tone: "warn", text: t("image.disconnects", { folders: parts.flatMap((v) => v.mounts).join(", ") }) }),
+    uiField(t("image.where"), h("div", { class: "ui-line" }, h("span", { class: "grow" }, where), choose), t("image.whereHint")),
+    uiField(t("image.name"), name, t("image.nameHint")),
+    uiCheck(t("image.rescue"), rescue, t("image.rescueHint")),
+    uiCommand(volume ? (fsFamily(volume.fstype) ? `partclone.* -c -s ${volume.path} -o - | zstd` : `dd if=${volume.path} | zstd`) : `sfdisk -d ${disk.path}; partclone.* -c … | zstd`),
+    slot,
+    h("footer", null, closeButton(() => dialog, t("common.cancel")), go),
+  );
+}
+
+/** Puts a disk or a partition back from an image in a folder: ERASES what is there */
+function restoreImageDialog(disk, volume = null) {
+  const target = volume ?? disk;
+  const holds = volume ? (volume.fstype ? [volume] : []) : disk.volumes.filter((v) => v.fstype);
+  const leaving = volume ? volume.mounts : disk.volumes.flatMap((v) => v.mounts);
+  const typed = h("input", { type: "text", autocomplete: "off", spellcheck: false, placeholder: target.name });
+  const password = h("input", { type: "password", autocomplete: "current-password" });
+  const from = h("input", { type: "text", value: "", placeholder: "/mnt/backup/…", spellcheck: false, autocomplete: "off" });
+  const about = h("div", { class: "stack-s" });
+  const slot = h("div");
+  let dialog;
+  let image = null;
+  const go = button(t("image.restoreGo"), { class: "danger", disabled: true });
+  const check = () => (go.disabled = !image || !image.fits || typed.value.trim() !== target.name || !password.value);
+  for (const input of [typed, password]) input.addEventListener("input", check);
+  const look = async () => {
+    image = null;
+    check();
+    const path = from.value.trim();
+    if (!path.startsWith("/")) return put(about);
+    put(about, uiEmpty({ size: "loading" }));
+    try {
+      const got = await api("GET", `/api/disks/image?path=${encodeURIComponent(path)}`);
+      const m = got.manifest;
+      const kindFits = volume ? m.kind === "part" : m.kind === "disk";
+      const room = volume ? m.parts[0].size : got.needed;
+      const fits = kindFits && target.size >= room;
+      image = { ...got, fits };
+      put(
+        about,
+        uiFacts([
+          [t("image.from"), `${m.source.model || m.source.name} · ${bytes(m.source.size)}${m.source.serial ? " · " + m.source.serial : ""}`],
+          [t("image.taken"), `${shortDate(m.taken)} · ${ago(m.taken)}`],
+          ...m.parts.map((p) => [h("span", { class: "mono" }, t("image.partN", { n: p.number })), [bytes(p.size), p.fs || t("mounting.noFs"), p.label].filter(Boolean).join(" · ")]),
+        ]),
+        m.rescue && uiNotice({ tone: "warn", text: t("image.wasRescue") }),
+        !kindFits && uiNotice({ tone: "bad", text: t(volume ? "error.image.wholeDisk" : "error.image.onePartition") }),
+        kindFits && !fits && uiNotice({ tone: "bad", text: t("image.tooSmall", { need: bytes(room), have: bytes(target.size) }) }),
+        fits && !volume && disk.size > got.needed + 1024 ** 3 && h("p", { class: "muted small" }, t("image.biggerDisk", { rest: bytes(disk.size - got.needed) })),
+      );
+    } catch (err) {
+      put(about, h("p", { class: "error" }, errorText(err)));
+    }
+    check();
+  };
+  from.addEventListener("change", look);
+  const choose = button(t("image.choose"), { class: "small", onclick: () => folderPicker({ title: t("image.chooseImage"), start: from.value.trim() || "/mnt", confirmLabel: t("image.chooseThis"), action: (path) => ((from.value = path), look()) }) }, "folder");
+  go.onclick = diskAction(
+    () => dialog,
+    slot,
+    () => api("POST", `/api/disks/${disk.name}/restore`, { serial: disk.serial, size: disk.size, part: volume?.path ?? "", from: image.folder, password: password.value, confirm: typed.value.trim() }),
+    (data) => {
+      dialog.close();
+      jobDialog(data.job, "restoreimage", volume ? volume.label || volume.name : diskTitle(disk), async () => {
+        setDisks(await api("GET", "/api/disks").catch(() => state.disks));
+        toast(t("image.restored"));
+      });
+    },
+  );
+  dialog = openDialog(
+    "wide",
+    h("h2", null, volume ? t("image.restoreTitlePart", { name: volume.label || volume.name }) : t("image.restoreTitle", { disk: diskTitle(disk) })),
+    h("p", { class: "muted small" }, volume ? [volume.name, volume.fstype, bytes(volume.size), diskTitle(disk)].filter(Boolean).join(" · ") : diskMeta(disk)),
+    erasesNotice(t(volume ? "image.restoreErasesPart" : holds.length ? "image.restoreErases" : "image.restoreEmpty"), holds, leaving),
+    uiField(t("image.which"), h("div", { class: "ui-line" }, h("span", { class: "grow" }, from), choose), t("image.whichHint")),
+    about,
+    field(t("mounting.typeName", { name: target.name }), typed),
     field(t("account.password"), password, t("mounting.passwordHint")),
     slot,
     h("footer", null, closeButton(() => dialog, t("common.cancel")), go),

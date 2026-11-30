@@ -53,6 +53,8 @@ const SPECS: Spec[] = [
   { id: "samba", name: "Samba", package: "samba", bin: "smbd", version: ["smbd", "--version"], page: "#/settings/shares" },
   { id: "smartmontools", name: "smartmontools", package: "smartmontools", bin: "smartctl", version: ["smartctl", "--version"], page: "#/settings/storage" },
   { id: "hdparm", name: "hdparm", package: "hdparm", bin: "hdparm", version: ["hdparm", "-V"], page: "#/storage" },
+  { id: "partclone", name: "partclone", package: "partclone", bin: "partclone.extfs", version: ["partclone.extfs", "--version"], page: "#/storage" },
+  { id: "zstd", name: "zstd", package: "zstd", bin: "zstd", version: ["zstd", "--version"], page: "#/storage", base: true },
   { id: "fdisk", name: "fdisk", package: "fdisk", bin: "sfdisk", version: ["sfdisk", "--version"], page: "#/settings/storage", base: true },
   { id: "e2fsprogs", name: "e2fsprogs", package: "e2fsprogs", bin: "mkfs.ext4", version: ["mkfs.ext4", "-V"], page: "#/settings/storage", base: true },
   { id: "dosfstools", name: "dosfstools", package: "dosfstools", bin: "mkfs.fat", version: ["mkfs.fat", "--help"], page: "#/settings/storage" },

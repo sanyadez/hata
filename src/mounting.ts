@@ -554,7 +554,7 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
  * The whole disk taken for erasing: the one the page saw, nothing of Hata's or the system's on it, Hata's own
  * folders on it let go, its signatures wiped. With `dry` only what can be refused is asked.
  */
-async function claimWhole(name: string, seen: { serial: string; size: number }, log: (line: string) => void, dry: boolean): Promise<{ disk: Disk } | Failure> {
+export async function claimWhole(name: string, seen: { serial: string; size: number }, log: (line: string) => void, dry: boolean): Promise<{ disk: Disk } | Failure> {
   const disk = (await connected()).find((d) => d.name === name);
   if (!disk || !existsSync(disk.path)) return { error: "disk.unknown" };
   if (disk.serial !== seen.serial || disk.size !== seen.size) return { error: "disk.changed" };
@@ -658,6 +658,41 @@ async function paused<T>(volume: Volume, work: () => Promise<T>): Promise<{ done
   if (typeof type !== "string") return { done, back: type.error };
   const up = await run(outside(kept ? ["mount", folder] : ["mount", "-t", type, "-o", optionsFor(volume.fstype, false), volume.path, folder]), 60_000);
   return { done, back: up.code === 0 ? "" : said(up) };
+}
+
+/** Disk work of its own (an image): one at a time with the rest of the disk work, long */
+export const diskTurn = <T>(work: () => Promise<T>, kind: "asked" | "long" = "asked"): Promise<T> => oneAtATime(work, kind);
+export const settleDevices = settle;
+
+/**
+ * Whether partitions may be read or written whole: nothing mounted on them but folders Hata connected that nothing
+ * of Hata's own stands on, no swap in use, nothing holding them from above. null — they may.
+ */
+export function onlyHata(volumes: Volume[]): Failure | null {
+  const ours = Object.keys(oursNow());
+  const swaps = readText("/proc/swaps").split("\n").slice(1).map((line) => line.split(/\s+/)[0] ?? "");
+  for (const v of volumes) {
+    if (swaps.includes(v.path) || held(v.name)) return { error: "disk.inUse" };
+    for (const folder of v.mounts) {
+      if (!ours.includes(folder)) return { error: "image.mounted", message: folder };
+      const why = keeps(folder);
+      if (why) return { error: why };
+    }
+  }
+  return null;
+}
+
+/** Runs `work` with Hata's folders on the partitions let go, and connects them again after; `back` — what could not be */
+export async function withoutMounts<T>(volumes: Volume[], work: () => Promise<T>): Promise<{ done: T; back: string[] } | Failure> {
+  const [first, ...rest] = volumes.filter((v) => v.mounts.length);
+  if (!first) {
+    if (volumes.some((v) => [...mountedAt().values()].includes(v.path))) return { error: "disk.inUse" };
+    return { done: await work(), back: [] };
+  }
+  const inner = await paused(first, () => withoutMounts(rest, work));
+  if ("error" in inner) return inner;
+  if ("error" in inner.done) return inner.done;
+  return { done: inner.done.done, back: [inner.back, ...inner.done.back].filter(Boolean) };
 }
 
 export interface Checked {
