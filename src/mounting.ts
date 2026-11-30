@@ -25,7 +25,7 @@ import { DATA_DIR, SECRETS_DIR, saveSettings, settings } from "./config";
 import { connected, diskLabel, type Disk, type SurfaceResult, type Volume } from "./disks";
 import { writeSurface } from "./surface";
 import { parseBtrfsShow } from "./raid";
-import { CHECKERS, checkCommand, checkVerdict, cleanLabel, familyOf, FAT_MAX, FORMATS, FS_NAMES, isFs, isPosix, labelCommand, LABELLERS, labelsInUse, mendable, fsResizeCommand, mkfsCommand, nested, parseSfdisk, partLine, PART_MIN, partType, passProgress, MIB, RESIZE, resizeScript, roomFor, TABLE_ROOM, tableFor, tableScript, unallocated, type Fs, type Table, type Verdict } from "./format";
+import { CHECKERS, checkCommand, checkVerdict, cleanLabel, familyOf, FAT_MAX, FORMATS, FS_NAMES, isFs, isPosix, labelCommand, LABELLERS, labelsInUse, mendable, fsResizeCommand, mkfsCommand, layoutOf, nested, parseSfdisk, partLine, partLineAt, PART_MIN, partType, passProgress, MIB, RESIZE, resizeScript, roomFor, TABLE_ROOM, tableFor, tableScript, unallocated, type Fs, type Piece, type Table, type Verdict } from "./format";
 import { isPlainObject, readJsonFile, writeJsonAtomic, writeTextAtomic } from "./fsutil";
 import { installCommand, packageManager, PATH, run, runLogged } from "./packages";
 
@@ -403,6 +403,8 @@ export interface FormatAsk {
   part: string;
   /** How large the new partition is, bytes; 0 — all the room there is */
   size: number;
+  /** For a new partition: where it begins, bytes — inside a piece of free room; absent — after the last one */
+  at?: number;
   fs: string;
   label: string;
   /** Afterwards: keep — connected from now on; once — until it is unplugged; no — left as it is */
@@ -442,7 +444,17 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
     const can = changeable(disk, Object.keys(oursNow()));
     // a new partition leaves the others as they are: they may be in anybody's use
     if (fresh ? blockers(disk).some((b) => b !== "mounted") : part ? !can.volumes.includes(part.path) : !can.whole) return { error: "disk.inUse" };
-    const room = fresh ? unallocated(disk) : disk.size - TABLE_ROOM;
+    // a new partition at a place the person chose: inside one piece of free room, as far as it reaches
+    let spot: { start: number; room: number; sectorSize: number } | null = null;
+    if (fresh && ask.at !== undefined) {
+      const layout = await tableOf(disk);
+      if (!layout) return { error: "disk.noTable" };
+      const at = Math.ceil(Number(ask.at) / MIB) * MIB;
+      const piece = Number.isFinite(at) ? layoutOf(layout).find((p) => p.kind === "free" && at >= p.start && at < p.start + p.size) : undefined;
+      if (!piece || piece.start + piece.size - at < PART_MIN) return { error: "disk.noRoom" };
+      spot = { start: at, room: piece.start + piece.size - at, sectorSize: layout.sectorSize };
+    }
+    const room = spot ? spot.room : fresh ? unallocated(disk) : disk.size - TABLE_ROOM;
     const size = part ? 0 : Number.isFinite(ask.size) && ask.size > 0 ? Math.floor(ask.size) : 0;
     if (fresh && !room) return { error: "disk.noRoom" };
     if (size && (size < PART_MIN || size > room)) return { error: "disk.badSize" };
@@ -473,7 +485,7 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
       const before = new Set(disk.volumes.map((v) => v.path));
       log(`Adding a partition to ${disk.path}`);
       // the kernel is told apart: with a partition of the disk in use it would not read the whole table again
-      const added = await run(["sfdisk", "--append", "--no-reread", disk.path], 60_000, {}, partLine(table, fs, size));
+      const added = await run(["sfdisk", "--append", "--no-reread", disk.path], 60_000, {}, spot ? partLineAt(table, fs, spot.start, size || spot.room, spot.sectorSize) : partLine(table, fs, size));
       if (added.code !== 0) return { error: "disk.formatFailed", message: said(added) };
       await run(["partx", "-u", disk.path], 30_000);
       await settle();
@@ -723,6 +735,8 @@ export function relabel(device: string, text: string, user: string): Promise<Out
 export interface PartInfo {
   path: string;
   number: number;
+  /** Where it begins, bytes from the disk's start */
+  start: number;
   size: number;
   /** As large as it may grow: up to the next partition or the end of the disk */
   max: number;
@@ -756,7 +770,7 @@ async function usedOffline(volume: Volume, fs: Fs | null): Promise<number | null
 }
 
 /** The partitions of a disk with what may be done to each one's size */
-export async function partsOf(name: string): Promise<{ table: string; parts: PartInfo[] } | Failure> {
+export async function partsOf(name: string): Promise<{ table: string; parts: PartInfo[]; layout: Piece[] } | Failure> {
   const disk = (await connected()).find((d) => d.name === name);
   if (!disk || !existsSync(disk.path)) return { error: "disk.unknown" };
   if (!has("sfdisk")) return lacks("disk.noPartitionTool", partitionPackage());
@@ -775,9 +789,9 @@ export async function partsOf(name: string): Promise<{ table: string; parts: Par
     // a folder something of Hata's stands on (the data, the backups, a share, a pool, the array) stays as it is
     const kept = volume.mounts.map((one) => keeps(one)).find(Boolean);
     const why = nested(table, entry) ? "disk.nested" : !may.volumes.includes(volume.path) || held(volume.name) ? "disk.inUse" : kept ?? "";
-    out.push({ path: volume.path, number: entry.number, size: volume.size, max, min, fs, grow: !why && !!can?.grow && max > volume.size + MIB, shrink: !why && !!can?.shrink, removable: !why || (why === "disk.nested" && entry.number > 4 && may.volumes.includes(volume.path) && !kept), why });
+    out.push({ path: volume.path, number: entry.number, start: entry.start * table.sectorSize, size: volume.size, max, min, fs, grow: !why && !!can?.grow && max > volume.size + MIB, shrink: !why && !!can?.shrink, removable: !why || (why === "disk.nested" && entry.number > 4 && may.volumes.includes(volume.path) && !kept), why });
   }
-  return { table: table.label, parts: out };
+  return { table: table.label, parts: out, layout: layoutOf(table) };
 }
 
 /** Mounts a file system for a moment where nothing sees it, and lets it go afterwards */

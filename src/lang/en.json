@@ -1425,6 +1425,9 @@
   "mounting.mergedAs": "Merged as {path}.",
   "mounting.needs.mergerfs.what": "What is missing: mergerfs, a small system package that shows several folders as one.",
   "mounting.needs.mergerfs.why": "What for: it is what puts the disks together; the files themselves stay ordinary files on each disk.",
+  "mounting.newPartHere": "New partition here",
+  "mounting.mapLead": "The disk from start to end, each part as long as it is. Press one to find it in the list.",
+  "mounting.mapLabel": "Partitions of {disk}",
   "activity.system.disk.merge": "Disks merged: {target}",
   "files.disks": "Disks",
   "error.disk.badMerge": "Choose at least two folders that Hata connected and that are in no merged folder yet.",
@@ -6541,5 +6544,10 @@
   "server.appsOf": "{running} of {all}",
   "ui.optional": "optional",
   "update.col.line": "Line",
-  "update.col.change": "Change"
+  "update.col.change": "Change",
+  "ui.dmap.free": "Free room",
+  "ui.dmap.noFs": "No file system",
+  "ui.dmap.other": "Other",
+  "ui.dmap.used": "Taken by files",
+  "ui.dmap.empty": "No partition table"
 }

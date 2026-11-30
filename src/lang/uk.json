@@ -1425,6 +1425,9 @@
   "mounting.mergedAs": "Об'єднано як {path}.",
   "mounting.needs.mergerfs.what": "Бракує пакета mergerfs: він показує кілька тек як одну.",
   "mounting.needs.mergerfs.why": "Для чого: саме він складає диски докупи; самі файли лишаються звичайними файлами на кожному диску.",
+  "mounting.newPartHere": "Новий розділ тут",
+  "mounting.mapLead": "Диск від початку до кінця, кожна частина завдовжки за розміром. Натисніть на частину, щоб знайти її в списку.",
+  "mounting.mapLabel": "Розділи {disk}",
   "activity.system.disk.merge": "Диски об'єднано: {target}",
   "files.disks": "Диски",
   "error.disk.badMerge": "Виберіть щонайменше дві теки, які під'єднала Hata і які ще не входять до об'єднаної.",
@@ -6541,5 +6544,10 @@
   "server.appsOf": "{running} із {all}",
   "ui.optional": "необов'язково",
   "update.col.line": "Рядок",
-  "update.col.change": "Зміна"
+  "update.col.change": "Зміна",
+  "ui.dmap.free": "Вільне місце",
+  "ui.dmap.noFs": "Без файлової системи",
+  "ui.dmap.other": "Інша",
+  "ui.dmap.used": "Зайнято файлами",
+  "ui.dmap.empty": "Немає таблиці розділів"
 }

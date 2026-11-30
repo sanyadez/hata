@@ -1849,7 +1849,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
     if (data.part !== "free" && !typedName(data, String(data.part ?? "") ? String(data.part).replace(/^\/dev\//, "") : diskFormat[1]!)) return fail(400, "disk.notNamed");
     // a large disk takes its time
     server.timeout(req, 0);
-    const ask = { part: String(data.part ?? ""), size: Number(data.bytes) || 0, fs: String(data.fs ?? ""), label: String(data.label ?? ""), connect: data.connect === "keep" || data.connect === "once" ? data.connect : "no", name: String(data.name ?? "") };
+    const ask = { part: String(data.part ?? ""), size: Number(data.bytes) || 0, fs: String(data.fs ?? ""), label: String(data.label ?? ""), connect: data.connect === "keep" || data.connect === "once" ? data.connect : "no", name: String(data.name ?? ""), ...(data.part === "free" && typeof data.at === "number" ? { at: data.at } : {}) };
     const seen = { serial: String(data.serial ?? ""), size: Number(data.size) };
     // what can be refused is refused at once, in the dialog; the work itself is a job with a log
     const may = await formatDisk(diskFormat[1]!, seen, ask, user.name, undefined, true);
