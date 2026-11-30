@@ -105,6 +105,18 @@ export interface EraseWay {
   package?: string;
   /** The disk's own estimate, minutes */
   minutes?: number;
+  /** A risk the person is told of: `usb` — a bridge may drop the disk while it erases itself */
+  note?: "usb";
+}
+
+/**
+ * Whether the enhanced erase is the one to give. Through a USB bridge the shorter of the two: a bridge gives up on a
+ * long command (a cheap one after about 30 s) and resets itself while the disk erases on.
+ */
+export function ataEnhanced(a: AtaSecurity, usb: boolean): boolean {
+  if (!a.enhanced) return false;
+  if (!usb) return true;
+  return (a.enhancedMinutes ?? Infinity) <= (a.minutes ?? Infinity);
 }
 
 /**
@@ -121,8 +133,10 @@ export function eraseWays(f: FlashFacts): EraseWay[] {
     else ways.push({ how: "nvme", ok: true });
   } else {
     const a = f.ata;
-    const minutes = a ? ((a.enhanced ? a.enhancedMinutes : a.minutes) ?? undefined) : undefined;
-    const way = (why?: string): EraseWay => ({ how: "ata", ok: !why, ...(why ? { why } : {}), ...(minutes ? { minutes } : {}) });
+    const usb = f.transport === "usb";
+    const minutes = a ? ((ataEnhanced(a, usb) ? a.enhancedMinutes : a.minutes) ?? undefined) : undefined;
+    // through a USB bridge it may be cut: the bridge gives up on a long command while the disk goes on erasing
+    const way = (why?: string): EraseWay => ({ how: "ata", ok: !why, ...(why ? { why } : {}), ...(minutes ? { minutes } : {}), ...(usb && !why ? { note: "usb" } : {}) });
     if (!f.hdparm) ways.push({ how: "ata", ok: false, why: "needsTool", package: "hdparm" });
     else if (!a || !a.supported) ways.push(way(f.transport === "usb" ? "bridge" : "noAta"));
     else if (a.locked && !f.ours) ways.push(way("locked"));
@@ -137,7 +151,8 @@ export function eraseWays(f: FlashFacts): EraseWay[] {
 export function bestWay(ways: EraseWay[], solid: boolean): EraseHow {
   const ok = (how: EraseHow) => ways.some((w) => w.how === how && w.ok);
   if (ok("nvme")) return "nvme";
-  if (solid && ok("ata")) return "ata";
+  // not through a USB bridge: chosen there only by the person who has read why
+  if (solid && ways.some((w) => w.how === "ata" && w.ok && !w.note)) return "ata";
   if (solid && ok("discard")) return "discard";
   return "quick";
 }

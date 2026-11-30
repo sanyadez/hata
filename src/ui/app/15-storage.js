@@ -535,7 +535,7 @@ function eraseChoice(disk, only, change) {
           // a way that only lacks its program may be chosen: pressing the button offers to install it
           const may = w.ok || !!w.package;
           const input = h("input", { type: "radio", name, value: w.how, checked: w.how === chosen, disabled: !may, onchange: () => pick(w.how) });
-          const hint = [t(`erase.how.${w.how}Hint`, { minutes: w.minutes ?? "" }), w.minutes && t("erase.minutes", { n: w.minutes }), !w.ok && t("erase.why." + w.why, { package: w.package ?? "" })].filter(Boolean).join(" ");
+          const hint = [t(`erase.how.${w.how}Hint`, { minutes: w.minutes ?? "" }), w.minutes && t("erase.minutes", { n: w.minutes }), w.note && t("erase.note." + w.note), !w.ok && t("erase.why." + w.why, { package: w.package ?? "" })].filter(Boolean).join(" ");
           return uiCheck(h("strong", null, t("erase.how." + w.how)), input, hint);
         }),
       );

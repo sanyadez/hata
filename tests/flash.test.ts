@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ataCommands, ataTimeout, bestWay, eraseWays, erasePassword, nvmeController, parseAtaSecurity, parseNvmeCtrl, timerState, type FlashFacts } from "../src/flash";
+import { ataCommands, ataEnhanced, ataTimeout, bestWay, eraseWays, erasePassword, nvmeController, parseAtaSecurity, parseNvmeCtrl, timerState, type FlashFacts } from "../src/flash";
 
 // hdparm 9.65 of a SATA SSD (the dev machine), cut to the part that matters
 const HDPARM = `Commands/features:
@@ -50,6 +50,15 @@ test("which ways of erasing a disk has, and why not", () => {
   expect(of(nvme)).toEqual({ quick: "ok", zeros: "ok", discard: "ok", nvme: "ok" });
   expect(of({ ...nvme, namespaces: 2 }).nvme).toBe("namespaces");
   expect(eraseWays({ ...nvme, nvmeCli: false }).find((w) => w.how === "nvme")).toMatchObject({ ok: false, package: "nvme-cli" });
+});
+
+test("through a USB bridge: the shorter erase, said, not offered first", () => {
+  const a = parseAtaSecurity(HDPARM.replace("\t\tfrozen", "\tnot\tfrozen").replace("2min for ENHANCED", "20min for ENHANCED"))!;
+  const usb = eraseWays(facts({ transport: "usb", discard: 0, ata: a })).find((w) => w.how === "ata");
+  expect(usb).toEqual({ how: "ata", ok: true, minutes: 2, note: "usb" });
+  expect(bestWay(eraseWays(facts({ transport: "usb", discard: 0, ata: a })), true)).toBe("quick");
+  expect(ataEnhanced(a, true)).toBe(false);
+  expect(ataEnhanced(a, false)).toBe(true);
 });
 
 test("the way offered first", () => {

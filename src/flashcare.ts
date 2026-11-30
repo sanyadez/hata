@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SECRETS_DIR } from "./config";
 import type { Disk } from "./disks";
-import { ataCommands, ataTimeout, erasePassword, eraseWays, nvmeController, nvmeFormatCommand, parseAtaSecurity, parseNvmeCtrl, timerState, type EraseHow, type EraseWay, type FlashFacts, type TrimState } from "./flash";
+import { ataCommands, ataEnhanced, ataTimeout, erasePassword, eraseWays, nvmeController, nvmeFormatCommand, parseAtaSecurity, parseNvmeCtrl, timerState, type EraseHow, type EraseWay, type FlashFacts, type TrimState } from "./flash";
 import { readJsonFile, writeJsonAtomic } from "./fsutil";
 import { installCommand, PATH, run, runLogged } from "./packages";
 
@@ -148,7 +148,9 @@ export async function eraseBy(disk: Disk, how: Exclude<EraseHow, "quick" | "zero
   if (!disk.serial) return { error: "erase.cannot", message: "noSerial" };
   const password = kept()[disk.serial] ?? erasePassword(crypto.getRandomValues(new Uint8Array(6)));
   keep(disk.serial, password);
-  const c = ataCommands(disk.path, password, ata.enhanced);
+  const usb = disk.transport === "usb";
+  const enhanced = ataEnhanced(ata, usb);
+  const c = ataCommands(disk.path, password, enhanced);
   if (!ata.enabled) {
     log("Setting a password of this erase on the disk");
     const set = await run(c.set, 30_000);
@@ -157,20 +159,26 @@ export async function eraseBy(disk: Disk, how: Exclude<EraseHow, "quick" | "zero
       return { error: "erase.failed", message: said(set) };
     }
   }
-  const minutes = ata.enhanced ? ata.enhancedMinutes : ata.minutes;
-  log(`The disk ${disk.path} erases itself (ATA ${ata.enhanced ? "Enhanced " : ""}Secure Erase)${minutes ? `: the disk says about ${minutes} min` : ""}. It cannot be stopped once given.`);
+  const minutes = enhanced ? ata.enhancedMinutes : ata.minutes;
+  log(`The disk ${disk.path} erases itself (ATA ${enhanced ? "Enhanced " : ""}Secure Erase)${minutes ? `: the disk says about ${minutes} min` : ""}. It cannot be stopped once given.`);
   const started = Date.now();
   const tick = setInterval(() => log(`  ${Math.round((Date.now() - started) / 60_000)} min${minutes ? ` of about ${minutes}` : ""}`), 30_000);
   const erased = await run(c.erase, ataTimeout(minutes));
   clearInterval(tick);
+  if (erased.code !== 0) {
+    // The answer did not come, but the command may have reached the disk, which then erases on by itself and does not
+    // answer meanwhile: asked now, it hangs its bridge, which resets and drops it (seen 2026-11-30 through a USB
+    // bridge). It is left alone; the password stays known, and is taken off when the disk is seen again.
+    return { error: "erase.cut", message: `${said(erased)}\nThe disk may still be erasing itself${minutes ? `: it said about ${minutes} min` : ""}. Leave it as it is until then; if it does not show up again afterwards, unplug it (and its power) and plug it back. Hata takes its erase password off as soon as it sees it.` };
+  }
   const after = await ataOf(disk);
-  if (erased.code === 0 && after && !after.enabled) {
+  if (after && !after.enabled) {
     keep(disk.serial, null);
     return null;
   }
   // the password must not stay on the disk: taken off now, or at the next look
   await tidy(disk);
-  return { error: "erase.failed", message: said(erased) || "The disk did not finish erasing." };
+  return { error: "erase.failed", message: "The disk said it erased itself, but its password is still on." };
 }
 
 /** The weekly TRIM of the file systems and whether it reaches this disk */
