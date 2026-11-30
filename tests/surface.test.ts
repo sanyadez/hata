@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Smart } from "../src/disks";
-import { grewDuring, kernelSays, slowSpots, surfaceVerdict, thin } from "../src/surface";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { BLOCK, grewDuring, kernelSays, newPattern, patternAt, piecesForTests, slowSpots, surfaceVerdict, thin } from "../src/surface";
 
 const reading = (patch: Partial<Smart> = {}): Smart => ({ passed: true, temperature: 30, powerOnHours: 1, powerCycles: 1, reallocated: 0, pending: 0, uncorrectable: 0, crc: 0, mediaErrors: null, programFails: 649, eraseFails: null, reported: 9, errorLog: 2, failingNow: [], attributes: [], wear: null, spare: null, critical: false, lastTest: null, testing: null, ...patch });
 
@@ -50,6 +52,55 @@ test("surfaceVerdict: worst first", () => {
   expect(surfaceVerdict({ ...none, kernel: ["I/O error, dev sdd, sector 8"] })).toBe("kernel");
   expect(surfaceVerdict({ ...none, grew: { programFails: 2 }, stopped: true })).toBe("grew");
   expect(surfaceVerdict({ ...none, grew: { programFails: 2 }, bad: [{ from: 0, to: 1 }] })).toBe("unreadable");
+  expect(surfaceVerdict({ ...none, bad: [{ from: 0, to: 1, why: "read" }, { from: 1, to: 2, why: "differs" }] })).toBe("differs");
   expect(surfaceVerdict({ ...none, bad: [{ from: 0, to: 1 }], stuck: true })).toBe("stuck");
   expect(surfaceVerdict({ ...none, stuck: true, gone: true })).toBe("gone");
+});
+
+
+test("patternAt: the same bytes every time, other ones elsewhere and under another key", async () => {
+  const p = await newPattern();
+  const a = await patternAt(p, BLOCK * 3, 4096);
+  expect(Buffer.from(a).equals(Buffer.from(await patternAt(p, BLOCK * 3, 4096)))).toBe(true);
+  expect(Buffer.from(a).equals(Buffer.from(await patternAt(p, BLOCK * 4, 4096)))).toBe(false);
+  expect(Buffer.from(a).equals(Buffer.from(await patternAt(await newPattern(), BLOCK * 3, 4096)))).toBe(false);
+  // a part of a block is the start of the whole one; nothing to squeeze
+  expect(Bun.gzipSync((await patternAt(p, 0, BLOCK)) as Uint8Array<ArrayBuffer>).length).toBeGreaterThan(BLOCK);
+  expect(Buffer.from(a).equals(Buffer.from((await patternAt(p, BLOCK * 3, BLOCK)).subarray(0, 4096)))).toBe(true);
+});
+
+// O_DIRECT needs a real file system: the folder of the repository, not a tmpfs
+test("a piece written and read back; one byte changed is found where it is", async () => {
+  const dir = mkdtempSync(join(import.meta.dir, ".surface-"));
+  try {
+    const file = join(dir, "disk");
+    const size = BLOCK * 2 + 512 * 8;
+    const p = await newPattern();
+    const wrote = await piecesForTests.writePiece(file, 0, size, p, undefined, () => {});
+    expect("ms" in wrote).toBe(true);
+    expect(readFileSync(file).length).toBe(size);
+    const read = await piecesForTests.readPiece(file, 0, size, undefined, () => {}, p);
+    expect("ms" in read && read.differs).toBe(null);
+    // the second half alone, from its own place
+    const half = await piecesForTests.readPiece(file, BLOCK, BLOCK + 4096, undefined, () => {}, p);
+    expect("ms" in half && half.differs).toBe(null);
+    // the disk gave back less than asked
+    const short = await piecesForTests.readPiece(file, 0, size + BLOCK, undefined, () => {}, p);
+    expect("ms" in short && short.differs).toBe("fewer bytes came back than were written");
+    const fd = openSync(file, "r+");
+    writeSync(fd, new Uint8Array([readFileSync(file)[BLOCK + 1000]! ^ 0xff]), 0, 1, BLOCK + 1000);
+    closeSync(fd);
+    const bad = await piecesForTests.readPiece(file, 0, size, undefined, () => {}, p);
+    expect("ms" in bad && bad.differs).toBe(`${(BLOCK + 1000).toLocaleString("en")} bytes from the start`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("slowedAt: where writing slowed for good, not a dip", async () => {
+  const { slowedAt } = await import("../src/surface");
+  const at = (speeds: number[]) => speeds.map((mbps, i) => ({ at: i * 1e9, mbps, temp: null }));
+  expect(slowedAt(at([210, 205, 212, 208, 209, 207, 30, 28, 29, 27, 28]))).toEqual({ at: 6e9, from: 209, to: 28 });
+  expect(slowedAt(at([210, 205, 212, 208, 30, 207, 209, 210, 206, 211]))).toBeNull();
+  expect(slowedAt(at([210, 205]))).toBeNull();
 });

@@ -22,7 +22,8 @@ import { basename, dirname, join } from "node:path";
 import { record } from "./activity";
 import { bus } from "./bus";
 import { DATA_DIR, SECRETS_DIR, saveSettings, settings } from "./config";
-import { connected, diskLabel, type Disk, type Volume } from "./disks";
+import { connected, diskLabel, type Disk, type SurfaceResult, type Volume } from "./disks";
+import { writeSurface } from "./surface";
 import { parseBtrfsShow } from "./raid";
 import { CHECKERS, checkCommand, checkVerdict, cleanLabel, familyOf, FAT_MAX, FORMATS, FS_NAMES, isFs, isPosix, labelCommand, LABELLERS, labelsInUse, mendable, fsResizeCommand, mkfsCommand, nested, parseSfdisk, partLine, PART_MIN, partType, passProgress, MIB, RESIZE, resizeScript, roomFor, TABLE_ROOM, tableFor, tableScript, unallocated, type Fs, type Table, type Verdict } from "./format";
 import { isPlainObject, readJsonFile, writeJsonAtomic, writeTextAtomic } from "./fsutil";
@@ -537,25 +538,56 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
  * disk; a flash disk may keep spare blocks that are not reached). `stop` ends the writing over where it
  * is: the disk is erased by then, only not all of it written over.
  */
+/**
+ * The whole disk taken for erasing: the one the page saw, nothing of Hata's or the system's on it, Hata's own
+ * folders on it let go, its signatures wiped. With `dry` only what can be refused is asked.
+ */
+async function claimWhole(name: string, seen: { serial: string; size: number }, log: (line: string) => void, dry: boolean): Promise<{ disk: Disk } | Failure> {
+  const disk = (await connected()).find((d) => d.name === name);
+  if (!disk || !existsSync(disk.path)) return { error: "disk.unknown" };
+  if (disk.serial !== seen.serial || disk.size !== seen.size) return { error: "disk.changed" };
+  if (!changeable(disk, Object.keys(oursNow())).whole) return { error: "disk.inUse" };
+  const leaving = disk.volumes.flatMap((v) => v.mounts);
+  for (const folder of leaving) {
+    const why = keeps(folder);
+    if (why) return { error: why };
+  }
+  if (dry) return { disk };
+  for (const folder of leaving) {
+    log(`Disconnecting ${folder}`);
+    const gone = await release(folder);
+    if ("error" in gone) return gone;
+  }
+  if (inUse(disk)) return { error: "disk.inUse" };
+  for (const device of [...disk.volumes.map((v) => v.path), disk.path]) await run(["wipefs", "-a", device], 30_000);
+  return { disk };
+}
+
+/**
+ * Writes the whole disk over with a pattern and reads each piece back (surface.ts): erases everything on it.
+ * The same guards as erasing; the disk is left without partitions.
+ */
+export function writeTestDisk(name: string, seen: { serial: string; size: number }, user: string, log: (line: string) => void = () => {}, dry = false, stop?: AbortSignal): Promise<{ result: SurfaceResult } | Failure> {
+  return oneAtATime(async () => {
+    // only a disk with nothing on it: what is to be written over is erased by itself first, as its own decision
+    const disk = (await connected()).find((d) => d.name === name);
+    if (disk && disk.volumes.some((v) => v.fstype || v.kind === "part")) return { error: "disk.notBlank" };
+    const claimed = await claimWhole(name, seen, log, dry);
+    if ("error" in claimed) return claimed;
+    if (dry) return { result: null as unknown as SurfaceResult };
+    const result = await writeSurface(claimed.disk, user, log, stop);
+    await run(["partx", "-d", claimed.disk.path], 30_000);
+    await settle();
+    return { result };
+  }, dry ? "asked" : "long");
+}
+
 export function wipeDisk(name: string, seen: { serial: string; size: number }, thorough: boolean, user: string, log: (line: string) => void = () => {}, dry = false, stop?: AbortSignal): Promise<Outcome> {
   return oneAtATime(async () => {
-    const disk = (await connected()).find((d) => d.name === name);
-    if (!disk || !existsSync(disk.path)) return { error: "disk.unknown" };
-    if (disk.serial !== seen.serial || disk.size !== seen.size) return { error: "disk.changed" };
-    if (!changeable(disk, Object.keys(oursNow())).whole) return { error: "disk.inUse" };
-    const leaving = disk.volumes.flatMap((v) => v.mounts);
-    for (const folder of leaving) {
-      const why = keeps(folder);
-      if (why) return { error: why };
-    }
+    const claimed = await claimWhole(name, seen, log, dry);
+    if ("error" in claimed) return claimed;
     if (dry) return { path: "" };
-    for (const folder of leaving) {
-      log(`Disconnecting ${folder}`);
-      const gone = await release(folder);
-      if ("error" in gone) return gone;
-    }
-    if (inUse(disk)) return { error: "disk.inUse" };
-    for (const device of [...disk.volumes.map((v) => v.path), disk.path]) await run(["wipefs", "-a", device], 30_000);
+    const disk = claimed.disk;
     if (thorough) {
       log(`Writing zeros over ${disk.path}: ${Math.round(disk.size / 1e9)} GB`);
       const started = Date.now();

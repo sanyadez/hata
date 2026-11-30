@@ -43,7 +43,7 @@ import { checkUpdates, packageUpdates, startSysUpdates, sysUpdatesTrouble, upgra
 import { checkPlan, readPlan, runPlan } from "./diskplan";
 import { ArrayError, arrayReport, arrayTrouble, bringBack, bringBackFile, goneList, lookAgain, rebuild as rebuildParity, repair as repairArray, scrub as scrubArray, setUp as setUpArray, stop as stopArray, sync as syncArray, turnOff as turnOffArray } from "./snapraid";
 import { dockerSpace, dropImage, dropVolume, prune as pruneDocker } from "./dockerspace";
-import { ignoreDisk, unusedDisks, absent, onDiskBack, connectVolume, disconnect, whyKept, checkVolume, wipeDisk, formatDisk, mergeFolders, mountingReport, relabel, startMounting, partsOf, resizePart, deletePart, type Outcome } from "./mounting";
+import { writeTestDisk, ignoreDisk, unusedDisks, absent, onDiskBack, connectVolume, disconnect, whyKept, checkVolume, wipeDisk, formatDisk, mergeFolders, mountingReport, relabel, startMounting, partsOf, resizePart, deletePart, type Outcome } from "./mounting";
 import { moveData } from "./movedata";
 import { installPackage } from "./packages";
 import {
@@ -1748,17 +1748,20 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   const storage = async (more: Record<string, unknown> = {}) => {
     const listed = await listDisks();
     // long work on a disk, so a page opened meanwhile can follow it and stop it
-    const work = listJobs().find((j) => j.app === "" && j.status === "running" && ["format", "fsck", "wipe", "pool", "resize", "surface"].includes(j.kind));
+    const work = listJobs().find((j) => j.app === "" && j.status === "running" && ["format", "fsck", "wipe", "pool", "resize", "surface", "writetest"].includes(j.kind));
     const working = work ? { id: work.id, kind: work.kind, target: work.target ?? "", stoppable: !!work.stoppable, line: work.log.at(-1) ?? "" } : null;
     noteTypes([...new Set(listed.disks.flatMap((d) => d.volumes.map((v) => v.fstype)))]);
     // which apps use a folder of the data folder: their folders outside AppData
     const folders = installedNames().map((name) => ({ name, folders: appFolders(name).other }));
     return json({ ...listed, fills: fills(folders), mounting: mountingReport(listed.disks), array: arrayReport(), raids: poolsReport(), working, ...more });
   };
+  // what erases a disk or a partition needs its name typed, here and not only on the page: a password alone let a
+  // request erase a disk full of a person's files (2026-11-30)
+  const typedName = (data: Record<string, unknown>, name: string) => String(data.confirm ?? "").trim() === name;
   const refused = (failure: Extract<Outcome, { error: string }>) => fail(400, failure.error, { message: failure.message ?? "", ...(failure.needs ?? {}) });
   // a long piece of work on a disk: answered at once with the job the page then follows
   // `canStop` — the page offers "Stop"; `work` gets the signal
-  const diskJob = (kind: "format" | "fsck" | "wipe" | "pool" | "resize" | "surface", target: string, by: string, work: (log: (line: string) => void, stop?: AbortSignal) => Promise<void>, started: (job: Job) => void = () => {}, canStop = false) => {
+  const diskJob = (kind: "format" | "fsck" | "wipe" | "pool" | "resize" | "surface" | "writetest", target: string, by: string, work: (log: (line: string) => void, stop?: AbortSignal) => Promise<void>, started: (job: Job) => void = () => {}, canStop = false) => {
     try {
       const stopper = new AbortController();
       const job = startJob("", kind, by, (log) => work(log, canStop ? stopper.signal : undefined), true);
@@ -1843,6 +1846,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
     const data = await body(req);
     // a new partition in free room erases nothing
     if (data.part !== "free" && !(await checkOwnPassword(user, data.password))) return fail(400, "auth.wrongPassword");
+    if (data.part !== "free" && !typedName(data, String(data.part ?? "") ? String(data.part).replace(/^\/dev\//, "") : diskFormat[1]!)) return fail(400, "disk.notNamed");
     // a large disk takes its time
     server.timeout(req, 0);
     const ask = { part: String(data.part ?? ""), size: Number(data.bytes) || 0, fs: String(data.fs ?? ""), label: String(data.label ?? ""), connect: data.connect === "keep" || data.connect === "once" ? data.connect : "no", name: String(data.name ?? "") };
@@ -1882,6 +1886,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   if (partDelete && method === "POST") {
     const data = await body(req);
     if (!(await checkOwnPassword(user, data.password))) return fail(400, "auth.wrongPassword");
+    if (!typedName(data, String(data.device ?? "").replace(/^\/dev\//, ""))) return fail(400, "disk.notNamed");
     server.timeout(req, 0);
     return changed(await deletePart(partDelete[1]!, { serial: String(data.serial ?? ""), size: Number(data.size) }, String(data.device ?? ""), user.name));
   }
@@ -1889,6 +1894,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   if (diskWipe && method === "POST") {
     const data = await body(req);
     if (!(await checkOwnPassword(user, data.password))) return fail(400, "auth.wrongPassword");
+    if (!typedName(data, diskWipe[1]!)) return fail(400, "disk.notNamed");
     const seen = { serial: String(data.serial ?? ""), size: Number(data.size) };
     const may = await wipeDisk(diskWipe[1]!, seen, data.thorough === true, user.name, undefined, true);
     if ("error" in may) return refused(may);
@@ -2118,6 +2124,23 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
       const job = listJobs().find((j) => j.kind === "surface" && j.status === "running" && j.target === diskSurface[1]);
       if (job) job.result = found;
     }, (job) => void (job.title = may.disk.model || may.disk.name), true);
+  }
+  // the whole disk written over with a pattern and read back: erases it, so the password and the same guards as erasing
+  const diskWriteTest = /^\/api\/disks\/([A-Za-z0-9_-]+)\/writetest$/.exec(path);
+  if (diskWriteTest && method === "POST") {
+    const data = await body(req);
+    if (!(await checkOwnPassword(user, data.password))) return fail(400, "auth.wrongPassword");
+    if (!typedName(data, diskWriteTest[1]!)) return fail(400, "disk.notNamed");
+    const seen = { serial: String(data.serial ?? ""), size: Number(data.size) };
+    const may = await writeTestDisk(diskWriteTest[1]!, seen, user.name, undefined, true);
+    if ("error" in may) return refused(may);
+    const model = (await listDisks()).disks.find((d) => d.name === diskWriteTest[1])?.model;
+    return diskJob("writetest", diskWriteTest[1]!, user.name, async (log, stop) => {
+      const done = await writeTestDisk(diskWriteTest[1]!, seen, user.name, log, false, stop);
+      if ("error" in done) throw new Error(failureWords(done));
+      const job = listJobs().find((j) => j.kind === "writetest" && j.status === "running" && j.target === diskWriteTest[1]);
+      if (job) job.result = done.result;
+    }, (job) => void (job.title = model || diskWriteTest[1]), true);
   }
   // Hata forgets what it kept of the disk's past and counts from now
   const diskForget = /^\/api\/disks\/([A-Za-z0-9_-]+)\/forget$/.exec(path);

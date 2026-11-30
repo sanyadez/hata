@@ -365,7 +365,8 @@ export interface DiskRecord {
 
 /** What a look over the whole surface found; made by surface.ts, kept here with the disk */
 export interface SurfaceResult {
-  kind: "read";
+  /** read — nothing written; write — written over with a pattern and read back */
+  kind: "read" | "write";
   at: number;
   /** How it ended */
   verdict: SurfaceVerdict;
@@ -374,16 +375,19 @@ export interface SurfaceResult {
   done: number;
   minutes: number;
   /** Speed along the disk: where (bytes from its start) and MB/s there; the temperature when it was read */
-  points: { at: number; mbps: number | null; temp: number | null }[];
-  /** Pieces that could not be read: from, to (bytes) */
-  bad: { from: number; to: number }[];
+  /** In a write: `mbps` is the writing, `read` the reading back */
+  points: { at: number; mbps: number | null; read?: number | null; temp: number | null }[];
+  /** A write that slowed for good: where (bytes), the speed before and after */
+  slowed?: { at: number; from: number; to: number } | null;
+  /** Pieces that failed: from, to (bytes), and how — not written, not read back, back other than written */
+  bad: { from: number; to: number; why?: "read" | "write" | "differs" }[];
   /** How the disk's own counters moved during it */
   grew: Partial<Record<Counter, number>>;
   /** What the kernel said of the disk meanwhile */
   kernel: string[];
 }
 
-export type SurfaceVerdict = "fine" | "slowSpots" | "grew" | "kernel" | "unreadable" | "gone" | "stuck" | "stopped";
+export type SurfaceVerdict = "fine" | "slowSpots" | "grew" | "kernel" | "unreadable" | "differs" | "gone" | "stuck" | "stopped";
 
 const LOG_KEEPS = 40;
 const DAY_MS = 24 * 3600_000;

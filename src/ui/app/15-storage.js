@@ -68,11 +68,11 @@ function diskDialog(name) {
   // reading the whole surface: what runs keeps its place across the window's redraws
   const surfaceRun = h("div", { class: "stack-s" });
   let surfaceJob = null;
-  const followSurface = async (id) => {
+  const followSurface = async (id, kind = "surface") => {
     surfaceJob = id;
     const where = h("p", { class: "muted small" });
     const out = uiOutput("", { tone: "light" });
-    put(surfaceRun, uiLine([h("p", { class: "with-icon grow" }, icon("refresh"), t("surface.running")), stopButton(id)]), where, uiDetails(t("surface.log"), out));
+    put(surfaceRun, uiLine([h("p", { class: "with-icon grow" }, icon("refresh"), t(kind === "writetest" ? "surface.writeRunning" : "surface.running")), stopButton(id)]), where, uiDetails(t("surface.log"), out));
     paint();
     await followJob(id, (line) => {
       if (/^\s+[\d.]+ GB of [\d.]+ GB$/.test(line)) where.textContent = line.trim();
@@ -104,6 +104,7 @@ function diskDialog(name) {
       run: async () => setDisks(await api("POST", `/api/disks/${name}/forget`)),
     });
   const SURFACE_TONE = { fine: "ok", slowSpots: "warn", stopped: "info", grew: "warn", kernel: "warn", unreadable: "bad", gone: "bad", stuck: "bad" };
+  const average = (values) => (values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : 0);
   const gbOf = (b) => t("surface.gb", { n: (b / 1e9).toFixed(b >= 1e11 ? 0 : 1) });
   const surfaceSection = (disk) => {
     const r = disk.surface;
@@ -117,15 +118,28 @@ function diskDialog(name) {
       done && uiNotice({ tone: SURFACE_TONE[r.verdict] ?? "info", text: t("surface.verdict." + r.verdict, { n: r.bad.length }) }),
       ...(done
         ? uiFacts([
-            [t("surface.when"), t("surface.whenValue", { when: ago(r.at), done: gbOf(r.done), size: gbOf(r.size), minutes: r.minutes })],
-            speeds.length > 0 && [t("surface.speed"), t("surface.speedValue", { avg: Math.round(speeds.reduce((a, b) => a + b, 0) / speeds.length), min: Math.round(Math.min(...speeds)) })],
-            r.bad.length > 0 && [t("surface.bad"), h("span", { class: "error" }, r.bad.slice(0, 6).map((b) => `${(b.from / 1e9).toFixed(1)}–${(b.to / 1e9).toFixed(1)}`).join(", ") + (r.bad.length > 6 ? " …" : "") + " " + t("surface.gbUnit"))],
+            [t(r.kind === "write" ? "surface.whenWrite" : "surface.when"), t("surface.whenValue", { when: ago(r.at), done: gbOf(r.done), size: gbOf(r.size), minutes: r.minutes })],
+            speeds.length > 0 && r.kind !== "write" && [t("surface.speed"), t("surface.speedValue", { avg: average(speeds), min: Math.round(Math.min(...speeds)) })],
+            speeds.length > 0 && r.kind === "write" && [t("surface.speed"), t("surface.speedWrite", { write: average(speeds), read: average(r.points.map((p) => p.read).filter((v) => v != null)) })],
+            r.bad.length > 0 && [t(r.kind === "write" ? "surface.failed" : "surface.bad"), h("span", { class: "error" }, r.bad.slice(0, 6).map((b) => `${(b.from / 1e9).toFixed(1)}–${(b.to / 1e9).toFixed(1)}`).join(", ") + (r.bad.length > 6 ? " …" : "") + " " + t("surface.gbUnit"))],
             ...Object.entries(r.grew).map(([k, n]) => [t("surface.grewOf", { what: t("disks.value." + (k === "mediaErrors" ? "media" : k)) }), h("strong", { class: k === "crc" || k === "errorLog" ? null : "error" }, "+" + n)]),
           ])
         : []),
-      done && speeds.length > 1 && uiLineChart(r.points.map((p) => ({ t: p.at, mbps: p.mbps, temp: p.temp })), [{ colour: 1, label: t("surface.mbps"), value: (p) => p.mbps, show: (v, p) => `${Math.round(v)} MB/s` + (p.temp != null ? ` · ${p.temp} °C` : "") }], { label: t("surface.chart"), fmt: (v) => String(Math.round(v)), xfmt: gbOf, height: 140 }),
+      done && r.slowed && uiNotice({ tone: "info", text: t("surface.slowed", { from: r.slowed.from, to: r.slowed.to, at: gbOf(r.slowed.at) }) }),
+      done &&
+        speeds.length > 1 &&
+        uiLineChart(
+          r.points.map((p) => ({ t: p.at, mbps: p.mbps, read: p.read ?? null, temp: p.temp })),
+          r.kind === "write"
+            ? [
+                { colour: 1, label: t("surface.writing"), value: (p) => p.mbps, show: (v) => `${Math.round(v)} MB/s` },
+                { colour: 2, label: t("surface.readBack"), value: (p) => p.read, show: (v, p) => `${Math.round(v)} MB/s` + (p.temp != null ? ` · ${p.temp} °C` : "") },
+              ]
+            : [{ colour: 1, label: t("surface.mbps"), value: (p) => p.mbps, show: (v, p) => `${Math.round(v)} MB/s` + (p.temp != null ? ` · ${p.temp} °C` : "") }],
+          { label: t("surface.chart"), fmt: (v) => String(Math.round(v)), xfmt: gbOf, height: 140 },
+        ),
       done && r.kernel.length > 0 && uiDetails(t("surface.kernel", { n: r.kernel.length }), uiOutput(r.kernel.join("\n"), { tone: "light" })),
-      !surfaceJob && uiLine([oneAndMore(button(t(r ? "surface.again" : "surface.go"), { class: "small", onclick: (e) => startSurface(disk, e) }, "search"), [{ label: t("disks.forget"), icon: "refresh", run: () => forgetDialog(disk) }], "small")], { end: true }),
+      !surfaceJob && uiLine([oneAndMore(button(t(r ? "surface.again" : "surface.go"), { class: "small", onclick: (e) => startSurface(disk, e) }, "search"), [changeable(disk).whole && !disk.volumes.some((v) => v.fstype || v.kind === "part") && { label: t("surface.writeGo"), icon: "disk", danger: true, run: () => (dialog.close(), writeTestDialog(disk)) }, { label: t("disks.forget"), icon: "refresh", run: () => forgetDialog(disk) }], "small")], { end: true }),
     );
   };
   const test = (type) => async (e) => {
@@ -230,7 +244,7 @@ function diskDialog(name) {
   if (disk?.rotational && disk.serial) void loadSleep(disk);
   // a read of the surface already under way (started here before, or from another device) is followed
   const working = state.disks?.working;
-  if (working?.kind === "surface" && working.target === name) void followSurface(working.id);
+  if ((working?.kind === "surface" || working?.kind === "writetest") && working.target === name) void followSurface(working.id, working.kind);
 }
 
 // --- Putting a disk to use ---------------------------------------------------------------------------
@@ -372,7 +386,7 @@ function formatDialog(disk, part, free = 0) {
   go.onclick = diskAction(
     () => dialog,
     slot,
-    () => api("POST", `/api/disks/${disk.name}/format`, { serial: disk.serial, size: disk.size, part: free ? "free" : (part?.path ?? ""), bytes: part || !size.value.trim() ? 0 : asked(), fs: fs.value, label: label.value, connect: after.value, name: name.value, password: password.value }),
+    () => api("POST", `/api/disks/${disk.name}/format`, { serial: disk.serial, size: disk.size, part: free ? "free" : (part?.path ?? ""), bytes: part || !size.value.trim() ? 0 : asked(), fs: fs.value, label: label.value, connect: after.value, name: name.value, password: password.value, confirm: typed.value.trim() }),
     (data) => {
       dialog.close();
       const path = "/mnt/" + name.value;
@@ -438,7 +452,7 @@ function wipeDialog(disk) {
   go.onclick = diskAction(
     () => dialog,
     slot,
-    () => api("POST", `/api/disks/${disk.name}/wipe`, { serial: disk.serial, size: disk.size, thorough: thorough.checked, password: password.value }),
+    () => api("POST", `/api/disks/${disk.name}/wipe`, { serial: disk.serial, size: disk.size, thorough: thorough.checked, password: password.value, confirm: typed.value.trim() }),
     (data) => {
       dialog.close();
       jobDialog(data.job, "wipe", diskTitle(disk), async () => {
@@ -461,6 +475,40 @@ function wipeDialog(disk) {
     h("footer", null, closeButton(() => dialog, t("common.cancel")), go),
   );
   check();
+}
+
+/** The whole disk written over with a pattern and read back: erases it, so asked like erasing */
+function writeTestDialog(disk) {
+  const holds = disk.volumes.filter((v) => v.fstype);
+  const leaving = disk.volumes.flatMap((v) => v.mounts);
+  const typed = h("input", { type: "text", autocomplete: "off", spellcheck: false, placeholder: disk.name });
+  const password = h("input", { type: "password", autocomplete: "current-password" });
+  const slot = h("div");
+  let dialog;
+  const go = button(t("surface.writeButton"), { class: "danger", disabled: true });
+  const check = () => (go.disabled = typed.value.trim() !== disk.name || !password.value);
+  for (const input of [typed, password]) input.addEventListener("input", check);
+  go.onclick = diskAction(
+    () => dialog,
+    slot,
+    () => api("POST", `/api/disks/${disk.name}/writetest`, { serial: disk.serial, size: disk.size, password: password.value, confirm: typed.value.trim() }),
+    async () => {
+      dialog.close();
+      setDisks(await api("GET", "/api/disks").catch(() => state.disks));
+      diskDialog(disk.name);
+    },
+  );
+  dialog = openDialog(
+    "wide",
+    h("h2", null, t("surface.writeTitle", { disk: diskTitle(disk) })),
+    h("p", { class: "muted small" }, diskMeta(disk)),
+    erasesNotice(t(holds.length ? "mounting.formatErases" : "mounting.formatEmpty"), holds, leaving),
+    h("p", { class: "muted" }, t("surface.writeLead")),
+    field(t("mounting.typeName", { name: disk.name }), typed),
+    field(t("account.password"), password, t("mounting.passwordHint")),
+    slot,
+    h("footer", null, closeButton(() => dialog, t("common.cancel")), go),
+  );
 }
 
 /** File systems whose size Hata can change; FAT and exFAT have no tool for it */
@@ -547,7 +595,7 @@ function deletePartDialog(disk, volume) {
   go.onclick = diskAction(
     () => dialog,
     slot,
-    () => api("POST", `/api/disks/${disk.name}/delete-part`, { serial: disk.serial, size: disk.size, device: volume.path, password: password.value }),
+    () => api("POST", `/api/disks/${disk.name}/delete-part`, { serial: disk.serial, size: disk.size, device: volume.path, password: password.value, confirm: typed.value.trim() }),
     () => {
       dialog.close();
       toast(t("partDelete.done", { name: volume.name }));
