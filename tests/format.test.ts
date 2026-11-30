@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { pieces } from "../src/packages";
-import { passProgress, checkCommand, checkVerdict, cleanLabel, familyOf, FAT_MAX, isFs, labelCommand, mkfsCommand, partType, tableFor, tableScript, partLine, unallocated, parseSfdisk, roomFor, nested, MIB, fsResizeCommand, resizeScript, RESIZE } from "../src/format";
+import { layoutOf, partLineAt, passProgress, checkCommand, checkVerdict, cleanLabel, familyOf, FAT_MAX, isFs, labelCommand, mkfsCommand, partType, tableFor, tableScript, partLine, unallocated, parseSfdisk, roomFor, nested, MIB, fsResizeCommand, resizeScript, RESIZE } from "../src/format";
 
 test("isFs, familyOf: the file systems Hata makes, and the ones it checks", () => {
   for (const fs of ["ext4", "exfat", "vfat", "ntfs", "btrfs", "xfs"]) expect(isFs(fs)).toBe(true);
@@ -155,4 +155,21 @@ test("fsResizeCommand: each file system's own way to change its size", () => {
   expect(resizeScript(4096)).toBe(",4096\n");
   expect(RESIZE.xfs.shrink).toBe(false);
   expect(RESIZE.exfat.grow).toBe(false);
+});
+
+test("layoutOf: partitions and the free room between them, as an editor draws them", () => {
+  const G = 1024 ** 3;
+  const table = parseSfdisk({ partitiontable: { label: "gpt", firstlba: 2048, lastlba: (20 * G) / 512 - 34, sectorsize: 512, partitions: [{ node: "/dev/sdb1", start: 2048, size: (4 * G) / 512, type: "x" }, { node: "/dev/sdb2", start: (10 * G) / 512, size: (2 * G) / 512, type: "x" }] } }, 20 * G)!;
+  const layout = layoutOf(table);
+  expect(layout.map((p) => p.kind)).toEqual(["part", "free", "part", "free"]);
+  expect(layout[0]).toMatchObject({ node: "/dev/sdb1", start: MIB, size: 4 * G });
+  expect(layout[1]).toEqual({ kind: "free", start: 4 * G + MIB, size: 6 * G - MIB });
+  expect(layout[3]!.start).toBe(12 * G);
+  expect(layout[3]!.size).toBe(Math.floor((((20 * G) / 512 - 33) * 512) / MIB) * MIB - 12 * G);
+  // MBR: the extended one is drawn by what it holds; a sliver of alignment is no room
+  const mbr = parseSfdisk({ partitiontable: { label: "dos", sectorsize: 512, partitions: [{ node: "/dev/sdc1", start: 2048, size: 2046, type: "83" }, { node: "/dev/sdc2", start: 4096, size: 409600, type: "5" }, { node: "/dev/sdc5", start: 6144, size: 400000, type: "83" }] } }, 1e9)!;
+  expect(mbr.first).toBe(2048);
+  expect(layoutOf(mbr).filter((p) => p.kind === "part").map((p) => (p as { node: string }).node)).toEqual(["/dev/sdc1", "/dev/sdc5"]);
+  expect(layoutOf(mbr).filter((p) => p.kind === "free").length).toBe(1);
+  expect(partLineAt("gpt", "ext4", 4 * G + MIB, 2 * G + 12345, 512)).toBe(`${(4 * G + MIB) / 512},${(2 * G) / 512},${partType("gpt", "ext4")}\n`);
 });

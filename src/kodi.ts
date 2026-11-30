@@ -105,18 +105,33 @@ function rpc(call: Call, wait = 4000): Promise<unknown> {
  * own switch of the console's picture, which turns the output off — a TV goes to standby.
  */
 export function sleepScreen(dark: boolean): void {
+  // woken for the player or the browser: the console shows for some seconds before it takes the screen
+  if (!dark) wakingUntil = Date.now() + 20_000;
   try {
     writeFileSync("/sys/class/graphics/fb0/blank", dark ? "4" : "0");
   } catch {}
 }
 
-/** The screen was put to sleep: every connected one is off */
-export function screenDark(): boolean {
-  let dirs: string[] = [];
+let wakingUntil = 0;
+
+/** The text console is what the screen shows (the player and the browser run on a terminal of their own) */
+const consoleShown = (): boolean => text("/sys/class/tty/tty0/active").trim() === "tty1";
+
+/** The outputs a screen is connected to now (the kernel's last word: reading it probes nothing) */
+function connectedNow(): string[] {
   try {
-    dirs = readdirSync(DRM).filter((name) => /^card\d+-/.test(name) && text(join(DRM, name, "status")).trim() === "connected");
-  } catch {}
-  return dirs.length > 0 && dirs.every((name) => text(join(DRM, name, "dpms")).trim() === "Off");
+    return readdirSync(DRM).filter((name) => /^card\d+-/.test(name) && text(join(DRM, name, "status")).trim() === "connected");
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The screen was put to sleep: no connected output is on. A monitor asleep often reads "disconnected"
+ * (it drops its hot-plug line), so none connected counts as dark too — nothing is shown either way.
+ */
+export function screenDark(): boolean {
+  return connectedNow().every((name) => text(join(DRM, name, "dpms")).trim() === "Off");
 }
 
 /** The player's service runs */
@@ -850,7 +865,15 @@ export function watchTv(): void {
   watching = true;
   // after the server starts nobody may have the screen (the player off): the system's login there is not
   // what a TV should show, so it sleeps unless the console was chosen. Late enough for a player started with the server.
-  setTimeout(() => void darkAtStart(), 30_000);
+  setTimeout(() => void restIfNobody(), 30_000);
+  // a monitor asleep may raise its hot-plug line by itself (some do at night, with or without reading
+  // "disconnected" first); the kernel then sets the mode anew and the console lights up, whatever blank
+  // says. So whenever the console has the screen and it is lit while nobody chose the console, it is put
+  // back to sleep — not while the screen is changing hands (`waking`)
+  setInterval(() => {
+    if (Date.now() < wakingUntil || settings.tv.console || !consoleShown()) return;
+    if (connectedNow().some((name) => text(join(DRM, name, "dpms")).trim() === "On")) void restIfNobody();
+  }, 3_000);
   bus.subscribe((event) => {
     if (event.type === "bluetooth") followSpeaker();
   });
@@ -1021,8 +1044,8 @@ export async function mediaSubs(raw: unknown, start: unknown, index: number, sig
   return piped(subsArgs(path, from, index), "text/vtt; charset=utf-8", signal);
 }
 
-/** The screen nobody has at the start of Hata is put to sleep, unless the person chose the console */
-async function darkAtStart(): Promise<void> {
+/** The screen nobody has (at the start of Hata, or when a monitor came back by itself) is put to sleep, unless the person chose the console */
+async function restIfNobody(): Promise<void> {
   if (settings.tv.console || tvEnabled()) return;
   const states = (await run(["systemctl", "is-active", TV_UNIT, TV_BROWSER_UNIT], 15_000)).out.split("\n").map((line) => line.trim());
   if (states.some((state) => state === "active" || state === "activating")) return;

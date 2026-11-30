@@ -845,6 +845,106 @@ function uiMeter(value, { kind = "capacity", label = null, parts = null } = {}) 
   return label ? h("div", { class: "ui-meter-wrap" }, h("span", { class: "ui-meter-label" }, label), bar) : bar;
 }
 
+/** The colour family of a file system on a map of a disk */
+const fsTint = (fstype) => (/^ext[234]$/.test(fstype ?? "") ? "ext4" : ["ntfs", "btrfs", "xfs", "swap"].includes(fstype) ? fstype : ["vfat", "exfat"].includes(fstype) ? "fat" : fstype ? "other" : "none");
+
+/**
+ * A disk as partition editors draw it: one bar, each piece as long as it is (a tiny one keeps a width to be
+ * seen and pressed), a partition in its file system's colour with the room its files take darker inside,
+ * free room hatched. `pieces` — `{ id, kind: "part" | "free", size, fs, used, name, sub, title }`; `pick(id)` —
+ * a press on a piece; `selected` — the id drawn as chosen. A legend of the file systems on it follows.
+ */
+function uiDiskMap(pieces, { selected = null, pick = null, label = "" } = {}) {
+  const bar = h("div", { class: "ui-dmap", role: pick ? "listbox" : "img", "aria-label": label });
+  for (const p of pieces) {
+    const tint = p.kind === "free" ? "free" : fsTint(p.fs);
+    const used = p.kind === "part" && p.used != null && p.size > 0 ? h("i", { class: "ui-dmap-used" }) : null;
+    const piece = h(
+      pick ? "button" : "span",
+      { class: `ui-dmap-piece ui-fs-${tint}` + (p.id === selected ? " selected" : ""), type: pick ? "button" : null, role: pick ? "option" : null, "aria-selected": pick ? String(p.id === selected) : null, title: p.title ?? [p.name, p.sub].filter(Boolean).join(" · "), onclick: pick ? () => pick(p.id) : null },
+      used,
+      h("span", { class: "ui-dmap-words" }, h("strong", null, p.name), p.sub && h("span", null, p.sub)),
+    );
+    piece.style.setProperty("flex-grow", String(Math.max(p.size, 1)));
+    if (used) used.style.setProperty("width", Math.min(100, (p.used / p.size) * 100) + "%");
+    bar.append(piece);
+  }
+  const kinds = [...new Set(pieces.map((p) => (p.kind === "free" ? "free" : fsTint(p.fs))))];
+  const name = (k) => (k === "free" ? t("ui.dmap.free") : k === "none" ? t("ui.dmap.noFs") : k === "other" ? t("ui.dmap.other") : k === "fat" ? "FAT / exFAT" : { ext4: "ext4", ntfs: "NTFS", btrfs: "btrfs", xfs: "XFS", swap: "swap" }[k]);
+  const legend = h("div", { class: "ui-dmap-legend muted small" }, kinds.map((k) => h("span", null, h("i", { class: "ui-fs-" + k }), name(k))), pieces.some((p) => p.used != null) && h("span", null, h("i", { class: "ui-dmap-key-used" }), t("ui.dmap.used")));
+  return h("div", { class: "ui-dmap-wrap" }, bar, legend);
+}
+
+/**
+ * A partition's size set by its edge, as partition editors do: the bar is the partition and the free room after
+ * it; the handle at its end is dragged (or moved by the arrows, Page Up / Down, Home / End) between `min` and `max`;
+ * what its files take is drawn darker, the least it may be is a dashed line. `change(bytes)` on every move;
+ * the element's `set(bytes)` moves it from outside (a size typed in a field).
+ */
+function uiSizeBar({ value, min, max, used = null, fs = null, label = "", step = 1024 * 1024 }) {
+  const part = h("span", { class: "ui-sizebar-part" });
+  const usedEl = used != null ? h("i", { class: "ui-sizebar-used" }) : null;
+  const floor = h("i", { class: "ui-sizebar-floor" });
+  const handle = h("span", { class: "ui-sizebar-handle", role: "slider", tabIndex: 0, "aria-label": label, "aria-valuemin": min, "aria-valuemax": max });
+  const track = h("div", { class: `ui-sizebar ui-fs-${fsTint(fs)}` }, part, usedEl, floor, handle);
+  let now = value;
+  const pct = (n) => (max > 0 ? (n / max) * 100 : 0) + "%";
+  const wrap = h("div", { class: "ui-sizebar-wrap" }, track);
+  floor.style.setProperty("width", pct(min));
+  if (usedEl) usedEl.style.setProperty("width", pct(Math.min(used, max)));
+  const draw = () => {
+    part.style.setProperty("width", pct(now));
+    handle.style.setProperty("left", pct(now));
+    handle.setAttribute("aria-valuenow", String(now));
+    handle.setAttribute("aria-valuetext", bytes(now));
+  };
+  const moveTo = (n) => {
+    const next = Math.max(min, Math.min(max, Math.round(n / step) * step));
+    if (next === now) return;
+    now = next;
+    draw();
+    wrap.dispatchEvent(new CustomEvent("size", { detail: now }));
+  };
+  const fromX = (x) => {
+    const box = track.getBoundingClientRect();
+    return ((x - box.left) / box.width) * max;
+  };
+  track.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.focus();
+    track.setPointerCapture(e.pointerId);
+    track.classList.add("ui-dragging");
+    moveTo(fromX(e.clientX));
+    const move = (ev) => moveTo(fromX(ev.clientX));
+    const up = () => {
+      track.classList.remove("ui-dragging");
+      track.removeEventListener("pointermove", move);
+      track.removeEventListener("pointerup", up);
+      track.removeEventListener("pointercancel", up);
+    };
+    track.addEventListener("pointermove", move);
+    track.addEventListener("pointerup", up);
+    track.addEventListener("pointercancel", up);
+  });
+  // a key moves by a hundredth of the room, Page Up / Down by a tenth
+  const nudge = Math.max(step, Math.round((max - min) / 100 / step) * step);
+  handle.addEventListener("keydown", (e) => {
+    const by = { ArrowRight: nudge, ArrowUp: nudge, ArrowLeft: -nudge, ArrowDown: -nudge, PageUp: nudge * 10, PageDown: -nudge * 10 }[e.key];
+    if (by) moveTo(now + by);
+    else if (e.key === "Home") moveTo(min);
+    else if (e.key === "End") moveTo(max);
+    else return;
+    e.preventDefault();
+  });
+  wrap.set = (n) => {
+    now = Math.max(0, Math.min(max, n));
+    draw();
+  };
+  draw();
+  return wrap;
+}
+
 /** A meter of steps: what is done in the accent, the current one moving */
 function uiSteps(done, total, { running = true } = {}) {
   return h("div", { class: "ui-steps", "aria-label": t("ui.stepOf", { n: Math.min(done + 1, total), of: total }) }, Array.from({ length: total }, (_, i) => h("i", { class: i < done ? "done" : i === done && running ? "now" : "" })));
@@ -859,8 +959,9 @@ const uiReadout = (text, tail = null) => h("div", { class: "ui-readout" }, h("p"
 /**
  * A line chart of points over time: thin lines, one shared y-axis from zero, a crosshair that snaps to the
  * nearest point with every series in its readout. Series carry `colour` (1, 2; an older `cls` "s1" / "s2" reads the same) and `value`.
+ * `xfmt` words a point's `t` when it is not a time (a place on a disk).
  */
-function uiLineChart(points, series, { max = null, fmt, label, height = 150, head = true }) {
+function uiLineChart(points, series, { max = null, fmt, label, height = 150, head = true, xfmt = null }) {
   // the colour of a series: ui-c1, ui-c2
   const key = (s) => "ui-c" + (s.colour ?? (Number(/(\d+)$/.exec(String(s.cls ?? ""))?.[1]) || 1));
   const box = h("div", { class: "ui-chart" });
@@ -890,7 +991,7 @@ function uiLineChart(points, series, { max = null, fmt, label, height = 150, hea
     for (let i = 0; i <= 3; i++) {
       const t = t0 + (span * i) / 3;
       const d = new Date(t);
-      svg.append(el("text", { class: "ui-chart-axis", x: x(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === 3 ? "end" : "middle" }, span > 2 * 86400_000 ? d.toLocaleDateString(state.lang, { day: "numeric", month: "short" }) : d.toLocaleTimeString(state.lang, { hour: "2-digit", minute: "2-digit" })));
+      svg.append(el("text", { class: "ui-chart-axis", x: x(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === 3 ? "end" : "middle" }, xfmt ? xfmt(t) : span > 2 * 86400_000 ? d.toLocaleDateString(state.lang, { day: "numeric", month: "short" }) : d.toLocaleTimeString(state.lang, { hour: "2-digit", minute: "2-digit" })));
     }
     for (const s of series) {
       let d = "";
@@ -926,7 +1027,7 @@ function uiLineChart(points, series, { max = null, fmt, label, height = 150, hea
         dots[i].setAttribute("visibility", v == null ? "hidden" : "visible");
         if (v != null) (dots[i].setAttribute("cx", x(p.t)), dots[i].setAttribute("cy", y(v)));
       });
-      put(tip, h("div", { class: "muted small" }, dateTime(p.t)), series.map((s) => h("div", { class: "small" }, h("i", { class: "ui-chart-key " + key(s) }), s.label, ": ", h("strong", null, s.value(p) == null ? "—" : (s.show ?? fmt)(s.value(p), p)))));
+      put(tip, h("div", { class: "muted small" }, xfmt ? xfmt(p.t) : dateTime(p.t)), series.map((s) => h("div", { class: "small" }, h("i", { class: "ui-chart-key " + key(s) }), s.label, ": ", h("strong", null, s.value(p) == null ? "—" : (s.show ?? fmt)(s.value(p), p)))));
       tip.hidden = false;
       const left = (x(p.t) / W) * r.width;
       tip.style.left = Math.min(Math.max(0, left + 12), r.width - tip.offsetWidth) + "px";
@@ -1600,6 +1701,11 @@ function renderBlocks() {
       uiMeter(30, { kind: "load", label: "Load" }),
       uiMeter(0, { parts: [{ value: 40, colour: 1 }, { value: 20, colour: 2 }, { value: 10, colour: 3 }] }),
       uiSteps(2, 5),
+    ),
+    sec(
+      "A disk and a partition's edge",
+      uiDiskMap([{ id: "1", kind: "part", size: 200, fs: "ext4", used: 120, name: "Media", sub: "200 GB · ext4" }, { id: "f", kind: "free", size: 60, name: "Free", sub: "60 GB" }, { id: "2", kind: "part", size: 150, fs: "ntfs", used: 30, name: "Windows", sub: "150 GB · NTFS" }, { id: "3", kind: "part", size: 8, fs: "swap", name: "swap", sub: "8 GB" }], { selected: "1", pick: say("piece") }),
+      uiSizeBar({ value: 200 * 1024 ** 3, min: 133 * 1024 ** 3, max: 260 * 1024 ** 3, used: 120 * 1024 ** 3, fs: "ext4", label: "Size" }),
     ),
     uiCard({ flush: true }, uiStats([uiStat({ icon: "cpu", label: "Processor", value: "12", unit: "%", meter: uiMeter(12, { kind: "load" }), hint: "2 cores" }), uiStat({ icon: "memory", label: "Memory", value: "3.1", unit: "GB", meter: uiMeter(41, { kind: "load" }), hint: "of 7.6 GB" }), uiStat({ icon: "disk", label: "Disk", value: "81", unit: "%", tone: "warn", meter: uiMeter(81), hint: "5.4 GB free" }), uiStat({ icon: "temp", label: "Temperature", value: "42", unit: "°C" })])),
     uiCard(

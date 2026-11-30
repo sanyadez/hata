@@ -153,6 +153,19 @@ export interface SelfTest {
   hours: number | null;
 }
 
+export interface Attribute {
+  id: number;
+  name: string;
+  /** The normalised value, the worst it has been, and the maker's limit (0 — none) */
+  value: number | null;
+  worst: number | null;
+  thresh: number | null;
+  /** The raw number as smartctl prints it */
+  raw: string;
+  /** "now" — at the limit; "past" — it was once */
+  failed: "now" | "past" | null;
+}
+
 export interface Smart {
   /** The disk's own overall verdict; null when it gives none */
   passed: boolean | null;
@@ -167,6 +180,19 @@ export interface Smart {
   crc: number | null;
   /** NVMe: data the drive could not give back */
   mediaErrors: number | null;
+  /** SSD: writes and erases the flash refused, by the drive's own count */
+  programFails: number | null;
+  eraseFails: number | null;
+  /** Reads the disk reported to the computer as failed (ATA 187) */
+  reported: number | null;
+  /** Errors the disk kept in its own error log */
+  errorLog: number | null;
+  /** Attributes whose value is at or below the maker's limit right now */
+  failingNow: string[];
+  /** Every attribute as the disk gives it (ATA only) */
+  attributes: Attribute[];
+  /** What the disk says of its spinning: true — it does not (a USB bridge makes every disk look rotational), false — it spins, null — not said */
+  solid?: boolean | null;
   /** Share of the rated life used up, percent (SSD and NVMe) */
   wear: number | null;
   /** NVMe: spare blocks left and the level the drive itself calls too low, percent */
@@ -195,6 +221,25 @@ export function parseSmart(json: unknown): Smart | null {
   if (!nvme && !table.length && typeof j.smart_status?.passed !== "boolean") return null;
 
   const attribute = (id: number): number | null => num(table.find((a) => a.id === id)?.raw?.value);
+  // by the name smartctl's drive database gives: the numbers mean other things on other makers' drives
+  const named = (pattern: RegExp): number | null => {
+    const values = table.filter((a) => pattern.test(String(a.name))).map((a) => num(a.raw?.value)).filter((v): v is number => v !== null && v < 2 ** 32);
+    return values.length ? Math.max(...values) : null;
+  };
+  // some makers (HGST, Seagate) put several counters into one raw value; the count is its lowest 16 bits
+  const packed = (v: number | null): number | null => (v !== null && v > 0xffff ? v % 0x10000 : v);
+  const errorLog = j.ata_smart_error_log as Json | undefined;
+  const attributes: Attribute[] = table
+    .filter((a) => num(a.id) !== null)
+    .map((a) => ({
+      id: a.id,
+      name: String(a.name ?? ""),
+      value: num(a.value),
+      worst: num(a.worst),
+      thresh: num(a.thresh),
+      raw: String(a.raw?.string ?? a.raw?.value ?? ""),
+      failed: a.when_failed === "now" ? "now" : a.when_failed === "past" ? "past" : null,
+    }));
   const smart: Smart = {
     passed: typeof j.smart_status?.passed === "boolean" ? j.smart_status.passed : null,
     temperature: num(j.temperature?.current),
@@ -205,6 +250,13 @@ export function parseSmart(json: unknown): Smart | null {
     uncorrectable: attribute(198),
     crc: attribute(199),
     mediaErrors: null,
+    programFails: named(/^Program_Fail_(Cnt_Total|Count)$/) ?? named(/Program_Fail/),
+    eraseFails: named(/^Erase_Fail_(Count_Total|Count)$/) ?? named(/Erase_Fail/),
+    reported: table.some((a) => a.id === 187 && /Uncorrect/.test(String(a.name))) ? packed(attribute(187)) : null,
+    errorLog: num(errorLog?.extended?.count) ?? num(errorLog?.summary?.count),
+    failingNow: attributes.filter((a) => a.failed === "now").map((a) => a.name),
+    attributes,
+    solid: nvme ? true : typeof j.rotation_rate === "number" ? j.rotation_rate === 0 : null,
     wear: num(j.endurance_used?.current_percent),
     spare: null,
     critical: false,
@@ -244,11 +296,16 @@ export function parseSmart(json: unknown): Smart | null {
 export type Health = "ok" | "warn" | "danger" | "unknown";
 
 export interface Finding {
-  code: "failing" | "critical" | "spare" | "test" | "reallocated" | "pending" | "uncorrectable" | "media" | "worn" | "hot";
+  code: "failing" | "critical" | "spare" | "test" | "attribute" | "programFails" | "eraseFails" | "reallocated" | "pending" | "uncorrectable" | "reported" | "media" | "worn" | "hot";
   severity: "warn" | "danger";
   /** The number behind it: sectors, errors, percent, degrees */
   n?: number;
+  /** The attribute's name, for "attribute" */
+  name?: string;
 }
+
+/** Flash that refused this many writes or erases is failing, whatever the disk's own verdict */
+export const FLASH_FAILS_DANGER = 100;
 
 /**
  * What is wrong with a disk, worst first. Any moved, waiting or unreadable sector counts: on disks that
@@ -260,13 +317,21 @@ export function verdict(smart: Smart, rotational: boolean, limits: SmartLimits =
   if (smart.critical) out.push({ code: "critical", severity: "danger" });
   if (smart.spare && smart.spare.left < smart.spare.threshold) out.push({ code: "spare", severity: "danger", n: smart.spare.left });
   if (smart.lastTest && !smart.lastTest.passed) out.push({ code: "test", severity: "danger" });
+  for (const name of smart.failingNow ?? []) out.push({ code: "attribute", severity: "danger", name });
+  // the disk's own "PASSED" is no answer: a drive whose flash refuses writes may still say it
+  for (const code of ["programFails", "eraseFails"] as const) {
+    const n = smart[code];
+    if (n) out.push({ code, severity: n >= FLASH_FAILS_DANGER ? "danger" : "warn", n });
+  }
   if (smart.reallocated) out.push({ code: "reallocated", severity: "warn", n: smart.reallocated });
   if (smart.pending) out.push({ code: "pending", severity: "warn", n: smart.pending });
   if (smart.uncorrectable) out.push({ code: "uncorrectable", severity: "warn", n: smart.uncorrectable });
+  if (smart.reported) out.push({ code: "reported", severity: "warn", n: smart.reported });
   if (smart.mediaErrors) out.push({ code: "media", severity: "warn", n: smart.mediaErrors });
   if (smart.wear !== null && smart.wear >= limits.wear) out.push({ code: "worn", severity: "warn", n: smart.wear });
   if (smart.temperature !== null && smart.temperature >= (rotational ? limits.hotHdd : limits.hotFlash)) out.push({ code: "hot", severity: "warn", n: smart.temperature });
-  return out;
+  // worst first
+  return out.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "danger" ? -1 : 1));
 }
 
 export const healthOf = (findings: Finding[] | null): Health => (!findings ? "unknown" : findings.some((f) => f.severity === "danger") ? "danger" : findings.length ? "warn" : "ok");
@@ -277,8 +342,8 @@ export const diskLabel = (disk: Pick<Disk, "model" | "name">): string => disk.mo
 // ---- how the counters moved ----
 
 /** The counters worth a history: they stand still on a healthy disk */
-export type Counter = "reallocated" | "pending" | "uncorrectable" | "mediaErrors" | "crc";
-const COUNTERS: Counter[] = ["reallocated", "pending", "uncorrectable", "mediaErrors", "crc"];
+export type Counter = "reallocated" | "pending" | "uncorrectable" | "mediaErrors" | "crc" | "programFails" | "eraseFails" | "reported" | "errorLog";
+const COUNTERS: Counter[] = ["reallocated", "pending", "uncorrectable", "mediaErrors", "crc", "programFails", "eraseFails", "reported", "errorLog"];
 
 export interface Change {
   at: number;
@@ -294,7 +359,35 @@ export interface DiskRecord {
   /** When a counter last grew — the news of the "needs attention" item */
   grew?: number;
   hottest?: Change;
+  /** The last read (or write) of the whole surface */
+  surface?: SurfaceResult;
 }
+
+/** What a look over the whole surface found; made by surface.ts, kept here with the disk */
+export interface SurfaceResult {
+  /** read — nothing written; write — written over with a pattern and read back */
+  kind: "read" | "write";
+  at: number;
+  /** How it ended */
+  verdict: SurfaceVerdict;
+  size: number;
+  /** Bytes looked at before it ended */
+  done: number;
+  minutes: number;
+  /** Speed along the disk: where (bytes from its start) and MB/s there; the temperature when it was read */
+  /** In a write: `mbps` is the writing, `read` the reading back */
+  points: { at: number; mbps: number | null; read?: number | null; temp: number | null }[];
+  /** A write that slowed for good: where (bytes), the speed before and after */
+  slowed?: { at: number; from: number; to: number } | null;
+  /** Pieces that failed: from, to (bytes), and how — not written, not read back, back other than written */
+  bad: { from: number; to: number; why?: "read" | "write" | "differs" }[];
+  /** How the disk's own counters moved during it */
+  grew: Partial<Record<Counter, number>>;
+  /** What the kernel said of the disk meanwhile */
+  kernel: string[];
+}
+
+export type SurfaceVerdict = "fine" | "slowSpots" | "grew" | "kernel" | "unreadable" | "differs" | "gone" | "stuck" | "stopped";
 
 const LOG_KEEPS = 40;
 const DAY_MS = 24 * 3600_000;
@@ -304,11 +397,11 @@ const DAY_MS = 24 * 3600_000;
  * day: a dying disk moves its counters with every reading. Connection errors are a cable — logged, no news.
  */
 export function remember(old: DiskRecord | undefined, smart: Smart | null, now: number): DiskRecord {
-  const record: DiskRecord = { smart, at: now, log: { ...old?.log }, ...(old?.grew ? { grew: old.grew } : {}), ...(old?.hottest ? { hottest: old.hottest } : {}) };
+  const record: DiskRecord = { smart, at: now, log: { ...old?.log }, ...(old?.grew ? { grew: old.grew } : {}), ...(old?.hottest ? { hottest: old.hottest } : {}), ...(old?.surface ? { surface: old.surface } : {}) };
   if (!smart) return record;
   for (const counter of COUNTERS) {
     const value = smart[counter];
-    if (value === null) continue;
+    if (value == null) continue;
     const log = record.log[counter] ?? [];
     const last = log.at(-1);
     if (last && last.value === value) continue;
@@ -324,6 +417,7 @@ export function remember(old: DiskRecord | undefined, smart: Smart | null, now: 
 
 export interface DiskReport extends Disk {
   smart: Smart | null;
+  surface: SurfaceResult | null;
   health: Health;
   findings: Finding[];
   /** When SMART was last read */
@@ -451,10 +545,12 @@ function usage(path: string): { total: number; used: number } | null {
   }
 }
 
-const report = (disk: Disk): DiskReport => {
-  const reading = records[idOf(disk)];
+const report = (seen: Disk): DiskReport => {
+  const reading = records[idOf(seen)];
+  const solid = reading?.smart?.solid;
+  const disk = solid == null ? seen : { ...seen, rotational: !solid };
   const findings = reading?.smart ? verdict(reading.smart, disk.rotational, settings.storage.smart) : null;
-  return { ...disk, smart: reading?.smart ?? null, health: healthOf(findings), findings: findings ?? [], checkedAt: reading?.at ?? null, log: reading?.log ?? {}, grew: reading?.grew ?? null, hottest: reading?.hottest ?? null };
+  return { ...disk, smart: reading?.smart ?? null, health: healthOf(findings), findings: findings ?? [], checkedAt: reading?.at ?? null, surface: reading?.surface ?? null, log: reading?.log ?? {}, grew: reading?.grew ?? null, hottest: reading?.hottest ?? null };
 };
 
 /** The disks as last seen, with their health — for the "needs attention" list */
@@ -483,6 +579,45 @@ export async function listDisks(): Promise<{ disks: DiskReport[]; mounts: MountR
   const disks = known.map(report).map((disk) => ({ ...disk, volumes: disk.volumes.map((v) => ({ ...v, ...((v.mounts[0] && usage(v.mounts[0])) || {}) })) }));
   const state: ToolState = outOfReach(known) ? "denied" : smartctl() ? (tool === "missing" ? "ok" : tool) : "missing";
   return { disks, mounts, tool: state, install: state === "missing" ? installCommand(PACKAGE) : "", limits: settings.storage.smart };
+}
+
+const saveRecords = () => {
+  try {
+    writeJsonAtomic(FILE, records);
+  } catch (e) {
+    console.error("Could not save the disks' readings:", e instanceof Error ? e.message : e);
+  }
+};
+
+/** Reads one disk's SMART now (waking it), keeps it, and gives it back; null when it says nothing or is gone */
+export async function smartNow(disk: Disk): Promise<Smart | null> {
+  const bin = smartctl();
+  if (!bin || !existsSync(disk.path)) return null;
+  const outcome = await readSmart(bin, disk, true);
+  if (typeof outcome === "string" || !outcome.smart) return null;
+  records[idOf(disk)] = remember(records[idOf(disk)], outcome.smart, Date.now());
+  saveRecords();
+  return outcome.smart;
+}
+
+/** Keeps what a look over the surface found */
+export function noteSurface(disk: Pick<Disk, "serial" | "name">, result: SurfaceResult): void {
+  const id = idOf(disk);
+  records[id] = { ...(records[id] ?? { smart: null, at: Date.now(), log: {} }), surface: result };
+  saveRecords();
+}
+
+/**
+ * Hata forgets what it kept of a disk's past — how the counters moved, the hottest reading, the last look
+ * over the surface — and counts from the reading of now. What the disk itself counts stays: no one can reset that.
+ */
+export async function forgetHistory(name: string): Promise<string | null> {
+  const disk = known.find((d) => d.name === name);
+  if (!disk) return "disk.unknown";
+  delete records[idOf(disk)];
+  saveRecords();
+  await checkDisks(true, (d) => d.name === name);
+  return null;
 }
 
 /** Starts the disk's own self-test; the outcome shows up in its SMART data when it is done */

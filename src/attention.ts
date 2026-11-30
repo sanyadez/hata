@@ -100,7 +100,7 @@ export function attention(input: { system: SystemStatus; docker: DockerInfo; app
   for (const disk of input.disks ?? []) {
     const worst = disk.findings.find((f) => f.severity === "danger") ?? disk.findings[0];
     // a counter that grew since is news again (`at`), also when the worst thing about the disk stays the same
-    if (worst) items.push({ id: `smart:${disk.serial || disk.name}`, severity: worst.severity, code: `smart.${worst.code}`, detail: { disk: diskLabel(disk), n: worst.n ?? 0 }, ...(disk.grew ? { at: disk.grew } : {}) });
+    if (worst) items.push({ id: `smart:${disk.serial || disk.name}`, severity: worst.severity, code: `smart.${worst.code}`, detail: { disk: diskLabel(disk), n: worst.n ?? 0, ...(worst.name ? { name: worst.name } : {}) }, ...(disk.grew ? { at: disk.grew } : {}) });
   }
 
   // a disk Hata connected for good is not there: with the data folder on it, apps cannot start

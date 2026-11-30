@@ -50,7 +50,8 @@ function renderMachineHead() {
         ? { label: t("pve.screen"), icon: "screen", run: () => pveConsoleDialog({ id: m.pve.host }, m.pve) }
         : { label: t("machines.tab.terminal"), icon: "terminal", href: `${base}/terminal` };
   const crumbs = [{ label: t("nav.machines"), href: "#/machines" }, m.instance && { label: t("tree.thisServer"), href: "#/machines/this" }, m.pve && { label: m.pve.hostName, href: `#/proxmox/${m.pve.host}` }, { label: m.name }].filter(Boolean);
-  head.replaceChildren(
+  put(
+    head,
     pageHead({
       crumbs,
       icon: "server",

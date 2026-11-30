@@ -22,9 +22,10 @@ import { basename, dirname, join } from "node:path";
 import { record } from "./activity";
 import { bus } from "./bus";
 import { DATA_DIR, SECRETS_DIR, saveSettings, settings } from "./config";
-import { connected, diskLabel, type Disk, type Volume } from "./disks";
+import { connected, diskLabel, type Disk, type SurfaceResult, type Volume } from "./disks";
+import { writeSurface } from "./surface";
 import { parseBtrfsShow } from "./raid";
-import { CHECKERS, checkCommand, checkVerdict, cleanLabel, familyOf, FAT_MAX, FORMATS, FS_NAMES, isFs, isPosix, labelCommand, LABELLERS, labelsInUse, mendable, fsResizeCommand, mkfsCommand, nested, parseSfdisk, partLine, PART_MIN, partType, passProgress, MIB, RESIZE, resizeScript, roomFor, TABLE_ROOM, tableFor, tableScript, unallocated, type Fs, type Table, type Verdict } from "./format";
+import { CHECKERS, checkCommand, checkVerdict, cleanLabel, familyOf, FAT_MAX, FORMATS, FS_NAMES, isFs, isPosix, labelCommand, LABELLERS, labelsInUse, mendable, fsResizeCommand, mkfsCommand, layoutOf, nested, parseSfdisk, partLine, partLineAt, PART_MIN, partType, passProgress, MIB, RESIZE, resizeScript, roomFor, TABLE_ROOM, tableFor, tableScript, unallocated, type Fs, type Piece, type Table, type Verdict } from "./format";
 import { isPlainObject, readJsonFile, writeJsonAtomic, writeTextAtomic } from "./fsutil";
 import { installCommand, packageManager, PATH, run, runLogged } from "./packages";
 
@@ -402,6 +403,8 @@ export interface FormatAsk {
   part: string;
   /** How large the new partition is, bytes; 0 — all the room there is */
   size: number;
+  /** For a new partition: where it begins, bytes — inside a piece of free room; absent — after the last one */
+  at?: number;
   fs: string;
   label: string;
   /** Afterwards: keep — connected from now on; once — until it is unplugged; no — left as it is */
@@ -441,7 +444,17 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
     const can = changeable(disk, Object.keys(oursNow()));
     // a new partition leaves the others as they are: they may be in anybody's use
     if (fresh ? blockers(disk).some((b) => b !== "mounted") : part ? !can.volumes.includes(part.path) : !can.whole) return { error: "disk.inUse" };
-    const room = fresh ? unallocated(disk) : disk.size - TABLE_ROOM;
+    // a new partition at a place the person chose: inside one piece of free room, as far as it reaches
+    let spot: { start: number; room: number; sectorSize: number } | null = null;
+    if (fresh && ask.at !== undefined) {
+      const layout = await tableOf(disk);
+      if (!layout) return { error: "disk.noTable" };
+      const at = Math.ceil(Number(ask.at) / MIB) * MIB;
+      const piece = Number.isFinite(at) ? layoutOf(layout).find((p) => p.kind === "free" && at >= p.start && at < p.start + p.size) : undefined;
+      if (!piece || piece.start + piece.size - at < PART_MIN) return { error: "disk.noRoom" };
+      spot = { start: at, room: piece.start + piece.size - at, sectorSize: layout.sectorSize };
+    }
+    const room = spot ? spot.room : fresh ? unallocated(disk) : disk.size - TABLE_ROOM;
     const size = part ? 0 : Number.isFinite(ask.size) && ask.size > 0 ? Math.floor(ask.size) : 0;
     if (fresh && !room) return { error: "disk.noRoom" };
     if (size && (size < PART_MIN || size > room)) return { error: "disk.badSize" };
@@ -472,7 +485,7 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
       const before = new Set(disk.volumes.map((v) => v.path));
       log(`Adding a partition to ${disk.path}`);
       // the kernel is told apart: with a partition of the disk in use it would not read the whole table again
-      const added = await run(["sfdisk", "--append", "--no-reread", disk.path], 60_000, {}, partLine(table, fs, size));
+      const added = await run(["sfdisk", "--append", "--no-reread", disk.path], 60_000, {}, spot ? partLineAt(table, fs, spot.start, size || spot.room, spot.sectorSize) : partLine(table, fs, size));
       if (added.code !== 0) return { error: "disk.formatFailed", message: said(added) };
       await run(["partx", "-u", disk.path], 30_000);
       await settle();
@@ -537,25 +550,56 @@ export function formatDisk(name: string, seen: { serial: string; size: number },
  * disk; a flash disk may keep spare blocks that are not reached). `stop` ends the writing over where it
  * is: the disk is erased by then, only not all of it written over.
  */
+/**
+ * The whole disk taken for erasing: the one the page saw, nothing of Hata's or the system's on it, Hata's own
+ * folders on it let go, its signatures wiped. With `dry` only what can be refused is asked.
+ */
+export async function claimWhole(name: string, seen: { serial: string; size: number }, log: (line: string) => void, dry: boolean): Promise<{ disk: Disk } | Failure> {
+  const disk = (await connected()).find((d) => d.name === name);
+  if (!disk || !existsSync(disk.path)) return { error: "disk.unknown" };
+  if (disk.serial !== seen.serial || disk.size !== seen.size) return { error: "disk.changed" };
+  if (!changeable(disk, Object.keys(oursNow())).whole) return { error: "disk.inUse" };
+  const leaving = disk.volumes.flatMap((v) => v.mounts);
+  for (const folder of leaving) {
+    const why = keeps(folder);
+    if (why) return { error: why };
+  }
+  if (dry) return { disk };
+  for (const folder of leaving) {
+    log(`Disconnecting ${folder}`);
+    const gone = await release(folder);
+    if ("error" in gone) return gone;
+  }
+  if (inUse(disk)) return { error: "disk.inUse" };
+  for (const device of [...disk.volumes.map((v) => v.path), disk.path]) await run(["wipefs", "-a", device], 30_000);
+  return { disk };
+}
+
+/**
+ * Writes the whole disk over with a pattern and reads each piece back (surface.ts): erases everything on it.
+ * The same guards as erasing; the disk is left without partitions.
+ */
+export function writeTestDisk(name: string, seen: { serial: string; size: number }, user: string, log: (line: string) => void = () => {}, dry = false, stop?: AbortSignal): Promise<{ result: SurfaceResult } | Failure> {
+  return oneAtATime(async () => {
+    // only a disk with nothing on it: what is to be written over is erased by itself first, as its own decision
+    const disk = (await connected()).find((d) => d.name === name);
+    if (disk && disk.volumes.some((v) => v.fstype || v.kind === "part")) return { error: "disk.notBlank" };
+    const claimed = await claimWhole(name, seen, log, dry);
+    if ("error" in claimed) return claimed;
+    if (dry) return { result: null as unknown as SurfaceResult };
+    const result = await writeSurface(claimed.disk, user, log, stop);
+    await run(["partx", "-d", claimed.disk.path], 30_000);
+    await settle();
+    return { result };
+  }, dry ? "asked" : "long");
+}
+
 export function wipeDisk(name: string, seen: { serial: string; size: number }, thorough: boolean, user: string, log: (line: string) => void = () => {}, dry = false, stop?: AbortSignal): Promise<Outcome> {
   return oneAtATime(async () => {
-    const disk = (await connected()).find((d) => d.name === name);
-    if (!disk || !existsSync(disk.path)) return { error: "disk.unknown" };
-    if (disk.serial !== seen.serial || disk.size !== seen.size) return { error: "disk.changed" };
-    if (!changeable(disk, Object.keys(oursNow())).whole) return { error: "disk.inUse" };
-    const leaving = disk.volumes.flatMap((v) => v.mounts);
-    for (const folder of leaving) {
-      const why = keeps(folder);
-      if (why) return { error: why };
-    }
+    const claimed = await claimWhole(name, seen, log, dry);
+    if ("error" in claimed) return claimed;
     if (dry) return { path: "" };
-    for (const folder of leaving) {
-      log(`Disconnecting ${folder}`);
-      const gone = await release(folder);
-      if ("error" in gone) return gone;
-    }
-    if (inUse(disk)) return { error: "disk.inUse" };
-    for (const device of [...disk.volumes.map((v) => v.path), disk.path]) await run(["wipefs", "-a", device], 30_000);
+    const disk = claimed.disk;
     if (thorough) {
       log(`Writing zeros over ${disk.path}: ${Math.round(disk.size / 1e9)} GB`);
       const started = Date.now();
@@ -614,6 +658,41 @@ async function paused<T>(volume: Volume, work: () => Promise<T>): Promise<{ done
   if (typeof type !== "string") return { done, back: type.error };
   const up = await run(outside(kept ? ["mount", folder] : ["mount", "-t", type, "-o", optionsFor(volume.fstype, false), volume.path, folder]), 60_000);
   return { done, back: up.code === 0 ? "" : said(up) };
+}
+
+/** Disk work of its own (an image): one at a time with the rest of the disk work, long */
+export const diskTurn = <T>(work: () => Promise<T>, kind: "asked" | "long" = "asked"): Promise<T> => oneAtATime(work, kind);
+export const settleDevices = settle;
+
+/**
+ * Whether partitions may be read or written whole: nothing mounted on them but folders Hata connected that nothing
+ * of Hata's own stands on, no swap in use, nothing holding them from above. null — they may.
+ */
+export function onlyHata(volumes: Volume[]): Failure | null {
+  const ours = Object.keys(oursNow());
+  const swaps = readText("/proc/swaps").split("\n").slice(1).map((line) => line.split(/\s+/)[0] ?? "");
+  for (const v of volumes) {
+    if (swaps.includes(v.path) || held(v.name)) return { error: "disk.inUse" };
+    for (const folder of v.mounts) {
+      if (!ours.includes(folder)) return { error: "image.mounted", message: folder };
+      const why = keeps(folder);
+      if (why) return { error: why };
+    }
+  }
+  return null;
+}
+
+/** Runs `work` with Hata's folders on the partitions let go, and connects them again after; `back` — what could not be */
+export async function withoutMounts<T>(volumes: Volume[], work: () => Promise<T>): Promise<{ done: T; back: string[] } | Failure> {
+  const [first, ...rest] = volumes.filter((v) => v.mounts.length);
+  if (!first) {
+    if (volumes.some((v) => [...mountedAt().values()].includes(v.path))) return { error: "disk.inUse" };
+    return { done: await work(), back: [] };
+  }
+  const inner = await paused(first, () => withoutMounts(rest, work));
+  if ("error" in inner) return inner;
+  if ("error" in inner.done) return inner.done;
+  return { done: inner.done.done, back: [inner.back, ...inner.done.back].filter(Boolean) };
 }
 
 export interface Checked {
@@ -691,6 +770,8 @@ export function relabel(device: string, text: string, user: string): Promise<Out
 export interface PartInfo {
   path: string;
   number: number;
+  /** Where it begins, bytes from the disk's start */
+  start: number;
   size: number;
   /** As large as it may grow: up to the next partition or the end of the disk */
   max: number;
@@ -724,7 +805,7 @@ async function usedOffline(volume: Volume, fs: Fs | null): Promise<number | null
 }
 
 /** The partitions of a disk with what may be done to each one's size */
-export async function partsOf(name: string): Promise<{ table: string; parts: PartInfo[] } | Failure> {
+export async function partsOf(name: string): Promise<{ table: string; parts: PartInfo[]; layout: Piece[] } | Failure> {
   const disk = (await connected()).find((d) => d.name === name);
   if (!disk || !existsSync(disk.path)) return { error: "disk.unknown" };
   if (!has("sfdisk")) return lacks("disk.noPartitionTool", partitionPackage());
@@ -743,9 +824,9 @@ export async function partsOf(name: string): Promise<{ table: string; parts: Par
     // a folder something of Hata's stands on (the data, the backups, a share, a pool, the array) stays as it is
     const kept = volume.mounts.map((one) => keeps(one)).find(Boolean);
     const why = nested(table, entry) ? "disk.nested" : !may.volumes.includes(volume.path) || held(volume.name) ? "disk.inUse" : kept ?? "";
-    out.push({ path: volume.path, number: entry.number, size: volume.size, max, min, fs, grow: !why && !!can?.grow && max > volume.size + MIB, shrink: !why && !!can?.shrink, removable: !why || (why === "disk.nested" && entry.number > 4 && may.volumes.includes(volume.path) && !kept), why });
+    out.push({ path: volume.path, number: entry.number, start: entry.start * table.sectorSize, size: volume.size, max, min, fs, grow: !why && !!can?.grow && max > volume.size + MIB, shrink: !why && !!can?.shrink, removable: !why || (why === "disk.nested" && entry.number > 4 && may.volumes.includes(volume.path) && !kept), why });
   }
-  return { table: table.label, parts: out };
+  return { table: table.label, parts: out, layout: layoutOf(table) };
 }
 
 /** Mounts a file system for a moment where nothing sees it, and lets it go afterwards */

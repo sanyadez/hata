@@ -250,6 +250,15 @@ Early development. What works today:
   larger or smaller (its file system with it) or deleted; a disk that goes to
   somebody else is erased, with every block written over if you ask. Long runs show what the programs
   say and how far they are, and a data disk on its way to full is said a month ahead;
+- a disk checked whole and kept as an image (in its window): its health is judged by the counters themselves,
+  not by the disk's own "PASSED", so a flash disk that keeps failing to write is called failing; the whole
+  surface can be read, with the speed along the disk, what could not be read and what the system said
+  meanwhile — judged only by what happened during that read; a blank disk can be written over and read
+  back to find where it breaks or slows down. The partitions are drawn as partition editors draw them, the
+  free room between them included, and a partition's edge is dragged to resize it. A disk or one partition
+  is saved into a folder on another disk as an image — only what is in use, compressed, each file with its
+  checksum — and put back from it onto the same or another disk; it needs `partclone` and `zstd`, which
+  Hata offers to install. Everything that erases asks for the device's name and your password;
 - the data folder moves to a disk with one button (Apps → Options, or right after formatting a disk):
   the apps are stopped, everything is copied, the apps' compose files — comments and all —, the backups,
   the shared folders and the folders on Home are pointed at the new place, and the apps start

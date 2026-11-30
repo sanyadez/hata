@@ -195,6 +195,8 @@ export interface TablePart {
 export interface Table {
   label: "gpt" | "dos" | string;
   sectorSize: number;
+  /** The first sector a partition may take */
+  first: number;
   /** The first sector no partition may reach */
   end: number;
   parts: TablePart[];
@@ -209,7 +211,9 @@ export function parseSfdisk(json: unknown, diskBytes: number): Table | null {
     .map((p: Record<string, unknown>) => ({ node: String(p.node ?? ""), number: Number(/(\d+)$/.exec(String(p.node ?? ""))?.[1] ?? 0), start: Number(p.start), size: Number(p.size), type: String(p.type ?? "") }))
     .filter((p) => p.node && Number.isFinite(p.start) && Number.isFinite(p.size));
   const last = typeof t.lastlba === "number" ? t.lastlba + 1 : Math.floor(diskBytes / sectorSize);
-  return { label: String(t.label ?? ""), sectorSize, end: Math.min(last, Math.floor(diskBytes / sectorSize)), parts };
+  // MBR says nothing of where partitions may begin: the first MiB, as every partitioning tool leaves it
+  const first = typeof t.firstlba === "number" && t.firstlba > 0 ? t.firstlba : Math.ceil(MIB / sectorSize);
+  return { label: String(t.label ?? ""), sectorSize, first, end: Math.min(last, Math.floor(diskBytes / sectorSize)), parts };
 }
 
 /** An MBR partition that holds others (an extended one), or one inside it */
@@ -222,6 +226,36 @@ export function roomFor(table: Table, part: TablePart): number {
   const sectors = next - part.start;
   return Math.floor((sectors * table.sectorSize) / MIB) * MIB;
 }
+
+/** One piece of a disk as a partition editor draws it, bytes from the disk's start */
+export type Piece = { kind: "part"; node: string; number: number; start: number; size: number } | { kind: "free"; start: number; size: number };
+
+/**
+ * The disk from its first usable sector to its end, piece by piece: the partitions that hold no others (an
+ * MBR extended one is drawn by what it holds) and the free room between them, in whole MiB and at least
+ * `PART_MIN` — what is less is a tool's alignment, not room to use.
+ */
+export function layoutOf(table: Table): Piece[] {
+  const s = table.sectorSize;
+  const leaves = table.parts.filter((p) => !table.parts.some((o) => o !== p && o.start >= p.start && o.start + o.size <= p.start + p.size && o.size < p.size)).sort((a, b) => a.start - b.start);
+  const out: Piece[] = [];
+  const gap = (from: number, to: number) => {
+    const start = Math.ceil((from * s) / MIB) * MIB;
+    const size = Math.floor((to * s) / MIB) * MIB - start;
+    if (size >= PART_MIN) out.push({ kind: "free", start, size });
+  };
+  let at = table.first;
+  for (const p of leaves) {
+    if (p.start > at) gap(at, p.start);
+    out.push({ kind: "part", node: p.node, number: p.number, start: p.start * s, size: p.size * s });
+    at = Math.max(at, p.start + p.size);
+  }
+  if (table.end > at) gap(at, table.end);
+  return out;
+}
+
+/** A new partition in free room: where it starts and how large it is, as sfdisk reads it */
+export const partLineAt = (table: "gpt" | "dos", fs: Fs, start: number, size: number, sectorSize: number): string => `${Math.floor(start / sectorSize)},${Math.floor(size / MIB) * (MIB / sectorSize)},${partType(table, fs)}\n`;
 
 /** What each file system lets be done to its size, and whether it must be mounted for that */
 export const RESIZE: Record<Fs, { grow: boolean; shrink: boolean; mounted: boolean; tool: string; package: string }> = {

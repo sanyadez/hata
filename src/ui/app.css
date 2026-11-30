@@ -898,6 +898,37 @@ dialog:focus { outline: none; }
 .ui-meter.ui-load > i { background: var(--faint); }
 .ui-meter.ui-multi > i { border-radius: 0; }
 .ui-meter.ui-multi > i.ui-c-1 { background: var(--accent); } .ui-meter.ui-multi > i.ui-c-2 { background: var(--info); } .ui-meter.ui-multi > i.ui-c-3 { background: var(--ok); } .ui-meter.ui-multi > i.ui-c-4 { background: var(--warn); } .ui-meter.ui-multi > i.ui-c-5 { background: var(--faint); }
+/* uiDiskMap: a disk as partition editors draw it — pieces as long as they are, the file system's colour on top,
+   the room its files take darker inside, free room hatched. uiSizeBar: a partition's edge dragged. */
+.ui-fs-ext4 { --fs: var(--info); } .ui-fs-ntfs { --fs: var(--accent); } .ui-fs-btrfs { --fs: var(--ok); } .ui-fs-xfs { --fs: #8b6cf0; }
+.ui-fs-fat { --fs: var(--warn); } .ui-fs-swap { --fs: var(--danger); } .ui-fs-other, .ui-fs-none { --fs: var(--faint); } .ui-fs-free { --fs: var(--border-strong); }
+.ui-dmap-wrap { display: grid; gap: 8px; min-width: 0; }
+.ui-dmap { display: flex; gap: 3px; height: 64px; min-width: 0; }
+.ui-dmap-piece { position: relative; flex: 1 1 0; min-width: 14px; overflow: hidden; display: flex; align-items: flex-end; padding: 0; border: 1px solid var(--border); border-top: 4px solid var(--fs); border-radius: 6px; background: var(--surface-2); color: var(--text); font: inherit; text-align: left; transition: background var(--t-state), border-color var(--t-state); }
+button.ui-dmap-piece { cursor: pointer; }
+.ui-dmap-piece.ui-fs-free { border-style: dashed; border-top-style: solid; background: repeating-linear-gradient(135deg, transparent 0 6px, var(--border) 6px 7px), var(--surface); }
+.ui-dmap-used { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--fs) 26%, transparent); }
+.ui-dmap-words { position: relative; display: grid; min-width: 0; padding: 6px 8px; line-height: 1.25; }
+.ui-dmap-words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-dmap-words > strong { font-size: 13px; font-weight: 600; }
+.ui-dmap-words > span { font-size: 12px; color: var(--muted); }
+.ui-dmap-piece.selected { border-color: var(--text); background: var(--accent-soft); }
+.ui-dmap-piece.selected.ui-fs-free { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--border) 6px 7px), var(--accent-soft); }
+@media (hover: hover) { button.ui-dmap-piece:hover { border-color: var(--border-strong); } button.ui-dmap-piece.selected:hover { border-color: var(--text); } }
+button.ui-dmap-piece:active { background: var(--border); }
+.ui-dmap-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.ui-dmap-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.ui-dmap-legend i { width: 10px; height: 10px; border-radius: 3px; background: var(--fs); }
+.ui-dmap-legend i.ui-fs-free { background: repeating-linear-gradient(135deg, var(--surface) 0 2px, var(--border-strong) 2px 3px); }
+.ui-dmap-legend i.ui-dmap-key-used { background: color-mix(in srgb, var(--text) 26%, transparent); }
+.ui-sizebar-wrap { padding: 4px 9px 0; min-width: 0; }
+.ui-sizebar { position: relative; height: 44px; border: 1px dashed var(--border-strong); border-radius: 6px; background: repeating-linear-gradient(135deg, transparent 0 6px, var(--border) 6px 7px), var(--surface); touch-action: none; cursor: ew-resize; user-select: none; }
+.ui-sizebar-floor { position: absolute; left: 0; top: -5px; bottom: -5px; border-right: 2px dashed var(--danger); z-index: 2; pointer-events: none; }
+.ui-sizebar-part { position: absolute; inset: -1px auto -1px -1px; border: 1px solid var(--border-strong); border-top: 4px solid var(--fs); border-radius: 6px 0 0 6px; background: var(--surface-2); z-index: 1; }
+.ui-sizebar-used { position: absolute; inset: 3px auto 0 0; background: color-mix(in srgb, var(--fs) 26%, transparent); z-index: 1; pointer-events: none; }
+.ui-sizebar-handle { position: absolute; top: -6px; bottom: -6px; width: 14px; margin-left: -7px; border-radius: 5px; background: var(--text); z-index: 3; cursor: ew-resize; }
+.ui-sizebar-handle::after { content: ""; position: absolute; left: 6px; top: 30%; bottom: 30%; width: 2px; border-radius: 1px; background: var(--surface); }
+.ui-sizebar.ui-dragging .ui-sizebar-handle { box-shadow: 0 0 0 3px var(--focus); }
 .ui-steps { display: flex; gap: 3px; height: 4px; }
 .ui-steps > i { flex: 1; border-radius: 2px; background: var(--surface-2); }
 .ui-steps > i.done { background: var(--accent); }
@@ -2529,7 +2560,7 @@ input[type="checkbox"].ui-toggle:disabled::before { background: var(--border-str
 .ui-field:has(> .ui-field-error) :is(input, textarea, .ui-select-btn) { border-color: var(--danger); }
 .ui-field:has(> .ui-field-error) :is(input, textarea, .ui-select-btn):focus { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 /* what is chosen: rows of lists and tables by accent-soft; a hover does not change it */
-.ui-row.selected, .ui-table tr.selected > td { background: var(--accent-soft); }
+.ui-row.selected, .ui-table tr.selected > td, .ui-fact.selected { background: var(--accent-soft); }
 @media (hover: hover) { .ui-row.selected.ui-goes:hover, .ui-table tr.selected.ui-goes:hover > td { background: var(--accent-soft); } }
 /* links inside running text are underlined always, thicker under the pointer */
 :is(.ui-prose, .ui-notice-text, .ui-setting-explain, .ui-field-hint, .ui-card > p, .ui-card p.muted, .ui-check-hint) a:not(.btn, .ui-link) { color: var(--accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
