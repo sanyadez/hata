@@ -170,7 +170,9 @@ Early development. What works today:
   where you and the store changed the same line, yours wins and the difference is shown;
 - Docker (Computers → This server → Docker): the images and volumes with their size and the apps and containers that
   use them, an unused one removed with a click and all of them at once, the build cache cleared — on the
-  server and on each computer;
+  server and on each computer; on the server the previous image goes by itself once an app has updated well, unused
+  images are cleaned up daily or on Sundays, and Docker's data (images, containers, volumes) can be moved from a small
+  system disk to another one — checked first, put back if anything goes wrong;
 - system updates: the packages of the system with newer versions (security ones marked) and whether a
   restart is waiting, checked every day, updated all at once or by choice — on the server and on each
   computer; the server is restarted or shut down from the page;
