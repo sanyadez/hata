@@ -140,11 +140,11 @@ const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
 const smartWithin = (disk: Disk, ms = 60_000): Promise<Smart | null> => Promise.race([smartNow(disk), new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
 
 /** Runs dd, feeding it or reading from it; ends when dd does, on a stop, or when the disk does not answer for too long */
-async function withDd(args: string[], stop: AbortSignal | undefined, onBytes: (n: number) => void, feed?: (stdin: import("bun").FileSink) => Promise<void>, take?: (out: ReadableStream<Uint8Array>) => Promise<string | null>): Promise<{ ms: number; differs: string | null } | { error: string; stuck: boolean }> {
+async function withDd(args: string[], stop: AbortSignal | undefined, onBytes: (n: number) => void, input?: ReadableStream<Uint8Array>, take?: (out: ReadableStream<Uint8Array>) => Promise<string | null>): Promise<{ ms: number; differs: string | null } | { error: string; stuck: boolean }> {
   const started = performance.now();
   let proc;
   try {
-    proc = Bun.spawn({ cmd: ["dd", ...args, "status=progress"], stdin: feed ? "pipe" : "ignore", stdout: take ? "pipe" : "ignore", stderr: "pipe", timeout: PIECE_TIMEOUT_MS, killSignal: "SIGKILL", signal: stop, env: { ...process.env, PATH, LC_ALL: "C" } });
+    proc = Bun.spawn({ cmd: ["dd", ...args, "status=progress"], stdin: input ?? "ignore", stdout: take ? "pipe" : "ignore", stderr: "pipe", timeout: PIECE_TIMEOUT_MS, killSignal: "SIGKILL", signal: stop, env: { ...process.env, PATH, LC_ALL: "C" } });
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e), stuck: false };
   }
@@ -164,7 +164,6 @@ async function withDd(args: string[], stop: AbortSignal | undefined, onBytes: (n
     }
   })();
   let differs: string | null = null;
-  const fed = feed ? feed(proc.stdin as import("bun").FileSink).catch(() => {}) : Promise.resolve();
   const taken = take ? take(proc.stdout as ReadableStream<Uint8Array>).then((d) => {
     differs = d;
     if (d) proc.kill("SIGKILL");
@@ -173,7 +172,7 @@ async function withDd(args: string[], stop: AbortSignal | undefined, onBytes: (n
   // nor the time limit waits for it
   let timer: ReturnType<typeof setTimeout> | undefined;
   const ended = await Promise.race([
-    Promise.all([said, fed, taken, proc.exited]).then(([, , , c]) => c),
+    Promise.all([said, taken, proc.exited]).then(([, , c]) => c),
     new Promise<"stopped">((resolve) => (stop?.aborted ? resolve("stopped") : stop?.addEventListener("abort", () => resolve("stopped"), { once: true }))),
     new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), PIECE_TIMEOUT_MS + 5000))),
   ]);
@@ -239,14 +238,28 @@ export async function patternAt(pattern: Pattern, offset: number, length = BLOCK
 
 /** Writes one piece of the pattern with the page cache out of the way, waiting until the disk says it holds it */
 function writePiece(path: string, from: number, length: number, pattern: Pattern, stop: AbortSignal | undefined, onBytes: (n: number) => void) {
-  const feed = async (stdin: import("bun").FileSink) => {
-    for (let at = 0; at < length && !stop?.aborted; at += BLOCK) {
-      stdin.write(await patternAt(pattern, from + at, Math.min(BLOCK, length - at)));
-      await stdin.flush();
-    }
-    await stdin.end();
-  };
-  return withDd([`of=${path}`, "bs=4M", "iflag=fullblock", "oflag=direct,seek_bytes", `seek=${from}`, "conv=fsync,notrunc"], stop, onBytes, feed);
+  return withDd([`of=${path}`, "bs=4M", "iflag=fullblock", "oflag=direct,seek_bytes", `seek=${from}`, "conv=fsync,notrunc"], stop, onBytes, patternStream(pattern, from, length, stop));
+}
+
+/**
+ * The pattern of a piece as a stream dd pulls from: a block is made only when dd asks for one, so nothing piles up in
+ * memory, and dd dying (a disk that drops off) only cancels the stream. Writing into dd's pipe by hand did not: a
+ * write still pending when dd died ended the whole server with EPIPE (2026-11-30, a failing SSD gone mid-write).
+ */
+export function patternStream(pattern: Pattern, from: number, length: number, stop?: AbortSignal): ReadableStream<Uint8Array> {
+  let at = 0;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(c) {
+        if (at >= length || stop?.aborted) return c.close();
+        const size = Math.min(BLOCK, length - at);
+        const block = await patternAt(pattern, from + at, size);
+        at += size;
+        c.enqueue(block);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 /** Reads one piece; with a pattern, also compares what came with what was written — the first place it differs */

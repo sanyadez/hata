@@ -170,7 +170,9 @@ Early development. What works today:
   where you and the store changed the same line, yours wins and the difference is shown;
 - Docker (Computers → This server → Docker): the images and volumes with their size and the apps and containers that
   use them, an unused one removed with a click and all of them at once, the build cache cleared — on the
-  server and on each computer;
+  server and on each computer; on the server the previous image goes by itself once an app has updated well, unused
+  images are cleaned up daily or on Sundays, and Docker's data (images, containers, volumes) can be moved from a small
+  system disk to another one — checked first, put back if anything goes wrong;
 - system updates: the packages of the system with newer versions (security ones marked) and whether a
   restart is waiting, checked every day, updated all at once or by choice — on the server and on each
   computer; the server is restarted or shut down from the page;
@@ -248,13 +250,16 @@ Early development. What works today:
   leaves behind, the NTFS mark that stops a disk from connecting included) and renamed. A partition can
   be smaller than the disk, with another made later in the room that is left, and a partition is made
   larger or smaller (its file system with it) or deleted; a disk that goes to
-  somebody else is erased, with every block written over if you ask. Long runs show what the programs
+  somebody else is erased — quickly, with every block written over, or by the disk itself (TRIM of the
+  whole disk, ATA Secure Erase, NVMe Format), where the disk and the way to it allow; a flash disk can be
+  formatted with a tenth left to its controller, and its window says whether TRIM reaches it and turns the
+  system's weekly TRIM on. Long runs show what the programs
   say and how far they are, and a data disk on its way to full is said a month ahead;
 - a disk checked whole and kept as an image (in its window): its health is judged by the counters themselves,
   not by the disk's own "PASSED", so a flash disk that keeps failing to write is called failing; the whole
   surface can be read, with the speed along the disk, what could not be read and what the system said
-  meanwhile — judged only by what happened during that read; a blank disk can be written over and read
-  back to find where it breaks or slows down. The partitions are drawn as partition editors draw them, the
+  meanwhile — judged only by what happened during that read; a disk can be erased (by itself, where it
+  can), written over and read back to find where it breaks or slows down. The partitions are drawn as partition editors draw them, the
   free room between them included, and a partition's edge is dragged to resize it. A disk or one partition
   is saved into a folder on another disk as an image — only what is in use, compressed, each file with its
   checksum — and put back from it onto the same or another disk; it needs `partclone` and `zstd`, which

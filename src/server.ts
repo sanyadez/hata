@@ -43,7 +43,10 @@ import { installOne, removeOne, toolsReport } from "./tools";
 import { checkUpdates, packageUpdates, startSysUpdates, sysUpdatesTrouble, upgrade as upgradeSystem } from "./sysupdates";
 import { checkPlan, readPlan, runPlan } from "./diskplan";
 import { ArrayError, arrayReport, arrayTrouble, bringBack, bringBackFile, goneList, lookAgain, rebuild as rebuildParity, repair as repairArray, scrub as scrubArray, setUp as setUpArray, stop as stopArray, sync as syncArray, turnOff as turnOffArray } from "./snapraid";
-import { dockerSpace, dropImage, dropVolume, prune as pruneDocker } from "./dockerspace";
+import { cleanDocker, dockerSpace, dropImage, dropVolume, lastClean, prune as pruneDocker, startDockerClean } from "./dockerspace";
+import { dockerPlace, moveDocker, resumeDockerMove } from "./dockermove";
+import { bestWay, eraseWays, isEraseHow, type EraseHow } from "./flash";
+import { enableTrim, flashFacts, trimState } from "./flashcare";
 import { writeTestDisk, ignoreDisk, unusedDisks, absent, onDiskBack, connectVolume, disconnect, whyKept, checkVolume, wipeDisk, formatDisk, mergeFolders, mountingReport, relabel, startMounting, partsOf, resizePart, deletePart, type Outcome } from "./mounting";
 import { moveData } from "./movedata";
 import { installPackage } from "./packages";
@@ -1775,7 +1778,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
       throw e;
     }
   };
-  const failureWords = (failure: Extract<Outcome, { error: string }>) => `${({ "disk.busy": "Something is still using the folder.", "disk.mountFailed": "The disk could not be connected.", "disk.formatFailed": "The disk could not be formatted.", "disk.wipeFailed": "The disk could not be erased.", "disk.resizeFailed": "The size could not be changed.", "disk.inUse": "The disk is in use.", "disk.stopped": "Stopped.", "image.failed": "The image could not be made or put back.", "image.damaged": "A file of the image is not as it was written:" } as Record<string, string>)[failure.error] ?? failure.error} ${failure.message ?? ""}`.trim();
+  const failureWords = (failure: Extract<Outcome, { error: string }>) => `${({ "disk.busy": "Something is still using the folder.", "disk.mountFailed": "The disk could not be connected.", "disk.formatFailed": "The disk could not be formatted.", "disk.wipeFailed": "The disk could not be erased.", "disk.resizeFailed": "The size could not be changed.", "disk.inUse": "The disk is in use.", "disk.stopped": "Stopped.", "erase.failed": "The disk could not be erased this way.", "erase.cut": "The disk's own erase did not answer.", "erase.cannot": "This way of erasing cannot be used on the disk now.", "erase.needsTool": "This way of erasing needs a program that is not installed.", "image.failed": "The image could not be made or put back.", "image.damaged": "A file of the image is not as it was written:" } as Record<string, string>)[failure.error] ?? failure.error} ${failure.message ?? ""}`.trim();
   const changed = (outcome: Outcome) => ("error" in outcome ? refused(outcome) : storage());
   if (path === "/api/disks" && method === "GET") {
     await lookAtPools();
@@ -1834,7 +1837,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   // what a disk action said it lacks, installed by the button next to the reason and the command
   if (path === "/api/disks/package" && method === "POST") {
     const name = (await body(req)).package;
-    if (typeof name !== "string" || !["ntfs-3g", "fdisk", "sfdisk", "util-linux", "e2fsprogs", "dosfstools", "exfatprogs", "mergerfs", "snapraid", "btrfs-progs", "xfsprogs", "hdparm", "partclone", "zstd"].includes(name)) return fail(400, "disk.packageFailed", { message: "not a package Hata installs" });
+    if (typeof name !== "string" || !["ntfs-3g", "fdisk", "sfdisk", "util-linux", "e2fsprogs", "dosfstools", "exfatprogs", "mergerfs", "snapraid", "btrfs-progs", "xfsprogs", "hdparm", "partclone", "zstd", "nvme-cli"].includes(name)) return fail(400, "disk.packageFailed", { message: "not a package Hata installs" });
     server.timeout(req, 0);
     const message = await installPackage(name);
     if (message) return fail(500, "disk.packageFailed", { message });
@@ -1850,7 +1853,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
     if (data.part !== "free" && !typedName(data, String(data.part ?? "") ? String(data.part).replace(/^\/dev\//, "") : diskFormat[1]!)) return fail(400, "disk.notNamed");
     // a large disk takes its time
     server.timeout(req, 0);
-    const ask = { part: String(data.part ?? ""), size: Number(data.bytes) || 0, fs: String(data.fs ?? ""), label: String(data.label ?? ""), connect: data.connect === "keep" || data.connect === "once" ? data.connect : "no", name: String(data.name ?? ""), ...(data.part === "free" && typeof data.at === "number" ? { at: data.at } : {}) };
+    const ask = { part: String(data.part ?? ""), size: Number(data.bytes) || 0, fs: String(data.fs ?? ""), label: String(data.label ?? ""), connect: data.connect === "keep" || data.connect === "once" ? data.connect : "no", name: String(data.name ?? ""), ...(data.part === "free" && typeof data.at === "number" ? { at: data.at } : {}), ...(data.trim === true && !data.part ? { trim: true } : {}) };
     const seen = { serial: String(data.serial ?? ""), size: Number(data.size) };
     // what can be refused is refused at once, in the dialog; the work itself is a job with a log
     const may = await formatDisk(diskFormat[1]!, seen, ask, user.name, undefined, true);
@@ -1897,13 +1900,32 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
     if (!(await checkOwnPassword(user, data.password))) return fail(400, "auth.wrongPassword");
     if (!typedName(data, diskWipe[1]!)) return fail(400, "disk.notNamed");
     const seen = { serial: String(data.serial ?? ""), size: Number(data.size) };
-    const may = await wipeDisk(diskWipe[1]!, seen, data.thorough === true, user.name, undefined, true);
+    // `thorough` is how pages before 0.35 asked for the zeros
+    const how: EraseHow = isEraseHow(data.how) ? data.how : data.thorough === true ? "zeros" : "quick";
+    const may = await wipeDisk(diskWipe[1]!, seen, how, user.name, undefined, true);
     if ("error" in may) return refused(may);
     return diskJob("wipe", diskWipe[1]!, user.name, async (log, stop) => {
-      const done = await wipeDisk(diskWipe[1]!, seen, data.thorough === true, user.name, log, false, stop);
+      const done = await wipeDisk(diskWipe[1]!, seen, how, user.name, log, false, stop);
       if ("error" in done) throw new Error(failureWords(done));
       log("Done: the disk is empty");
-    }, undefined, data.thorough === true);
+    }, undefined, how === "zeros" || how === "discard");
+  }
+  // how a disk may be erased by its own controller, and TRIM of its file systems in everyday life
+  const diskFlash = /^\/api\/disks\/([A-Za-z0-9_-]+)\/flash$/.exec(path);
+  if (diskFlash && method === "GET") {
+    const disk = (await listDisks()).disks.find((d) => d.name === diskFlash[1]);
+    if (!disk) return fail(404, "disk.unknown");
+    // a disk being erased is not asked: its password would be taken off under the erase
+    const busy = listJobs().some((j) => j.status === "running" && j.target === disk.name);
+    const facts = await flashFacts(disk, !busy);
+    const ways = eraseWays(facts);
+    return json({ ways, best: bestWay(ways, facts.solid), trim: await trimState(disk), solid: facts.solid, ata: facts.ata, nvme: facts.nvme });
+  }
+  if (path === "/api/disks/trim" && method === "POST") {
+    const failed = await enableTrim();
+    if (failed) return fail(500, failed.error, { message: failed.message ?? "" });
+    record("system.disk.trimOn", { user: user.name });
+    return json({ ok: true });
   }
   // looking a file system over, and mending it: the answer carries what the program said
   if (path === "/api/disks/fsck" && method === "POST") {
@@ -2027,6 +2049,22 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   // Docker itself, for a server that has none: the button on the home page
   if (path === "/api/docker" && method === "GET") return json({ ...(await dockerInfo()), install: DOCKER_INSTALL_COMMAND });
   if (path === "/api/docker/install" && method === "POST") return json({ job: installDocker(user.name).id }, 202);
+  // where Docker keeps its data, moving it to another disk, and its regular clean-up — this server only
+  if (path === "/api/docker/place" && method === "GET") {
+    server.timeout(req, 0);
+    return json({ ...(await dockerPlace(url.searchParams.get("count") === "1")), clean: lastClean() });
+  }
+  if (path === "/api/docker/place" && method === "POST") {
+    const b = await body(req);
+    if (b.dry === true) return json({ ok: (await moveDocker(b.path, user.name, true)) === null });
+    // every app stops while Docker's folders are copied: asked like erasing a disk
+    if (!(await checkOwnPassword(user, b.password))) return fail(400, "auth.wrongPassword");
+    return json({ job: (await moveDocker(b.path, user.name))!.id }, 202);
+  }
+  if (path === "/api/docker/clean" && method === "POST") {
+    server.timeout(req, 0);
+    return json(await cleanDocker(user.name));
+  }
   // images and volumes — of this server, or of a machine (`/api/machines/<id>/docker/…`): what uses
   // them, and taking away what nothing uses (never through MCP)
   const dockerOf = /^\/api\/(?:machines\/([a-f0-9]{8})\/)?docker\/(.+)$/.exec(path);
@@ -2133,11 +2171,12 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
     if (!(await checkOwnPassword(user, data.password))) return fail(400, "auth.wrongPassword");
     if (!typedName(data, diskWriteTest[1]!)) return fail(400, "disk.notNamed");
     const seen = { serial: String(data.serial ?? ""), size: Number(data.size) };
-    const may = await writeTestDisk(diskWriteTest[1]!, seen, user.name, undefined, true);
+    const erase = isEraseHow(data.erase) ? data.erase : undefined;
+    const may = await writeTestDisk(diskWriteTest[1]!, seen, user.name, undefined, true, undefined, erase);
     if ("error" in may) return refused(may);
     const model = (await listDisks()).disks.find((d) => d.name === diskWriteTest[1])?.model;
     return diskJob("writetest", diskWriteTest[1]!, user.name, async (log, stop) => {
-      const done = await writeTestDisk(diskWriteTest[1]!, seen, user.name, log, false, stop);
+      const done = await writeTestDisk(diskWriteTest[1]!, seen, user.name, log, false, stop, erase);
       if ("error" in done) throw new Error(failureWords(done));
       const job = listJobs().find((j) => j.kind === "writetest" && j.status === "running" && j.target === diskWriteTest[1]);
       if (job) job.result = done.result;
@@ -3690,6 +3729,7 @@ export async function serve(): Promise<void> {
     },
   });
   startSysUpdates();
+  startDockerClean();
   // apps Docker could not start while their disk was away are started once it is back
   onScheduledRun((run) => void sendBackupRun(run).catch(() => {}));
   onDiskBack((paths) => void startAfterDisk(paths).catch((e) => console.error("Could not start the apps of a disk that came back:", e instanceof Error ? e.message : e)));
@@ -3697,6 +3737,7 @@ export async function serve(): Promise<void> {
   startNetwork();
   startTrash();
   void resumeCopies();
+  void resumeDockerMove();
   scheduleStoreSync();
   offerSpecs(storeIntegrations);
   scheduleBackups();

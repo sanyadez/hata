@@ -23,7 +23,7 @@ export class DockerError extends Error {
   }
 }
 
-async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`http://docker${path}`, { ...init, unix: DOCKER_SOCK } as RequestInit);
@@ -56,6 +56,8 @@ let composeVersion: string | undefined;
 /** Where Docker keeps its data (`data-root` of daemon.json); learnt from the engine the first time it answers */
 export let dockerRoot = "/var/lib/docker";
 let rootLearnt = false;
+/** After Docker's folder moved: it is asked anew */
+export const forgetRoot = (): void => void (rootLearnt = false);
 /** After Docker was installed or started: what was learnt about the compose plugin is asked anew */
 export const forgetCompose = (): void => void (composeVersion = undefined);
 
@@ -220,6 +222,10 @@ export interface DiskUsage {
 /** Sizes of volumes are counted by walking them: on a large server this takes a while */
 export const diskUsage = () => api<DiskUsage>("/system/df");
 export const removeImage = (id: string) => api<unknown>(`/images/${encodeURIComponent(id)}?force=1`, { method: "DELETE" });
+/** Takes away a name of an image — or the image, when it was its last name or an id; refused while a container is made from it */
+export const untagImage = (ref: string) => api<unknown>(`/images/${encodeURIComponent(ref)}`, { method: "DELETE" });
+/** The images there are, with their names and sizes — quicker than `diskUsage`, which walks the volumes */
+export const listImages = () => api<{ Id: string; RepoTags: string[] | null; Size: number; Created: number }[]>("/images/json?all=0");
 export const removeVolume = (name: string) => api<null>(`/volumes/${encodeURIComponent(name)}`, { method: "DELETE" });
 /** Every image no container was made from, named or not */
 export const pruneImages = () => api<{ ImagesDeleted: unknown[] | null; SpaceReclaimed: number }>(`/images/prune?filters=${encodeURIComponent(JSON.stringify({ dangling: ["false"] }))}`, { method: "POST" });

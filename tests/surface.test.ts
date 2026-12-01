@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Smart } from "../src/disks";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { BLOCK, grewDuring, kernelSays, newPattern, patternAt, piecesForTests, slowSpots, surfaceVerdict, thin } from "../src/surface";
+import { BLOCK, grewDuring, patternStream, kernelSays, newPattern, patternAt, piecesForTests, slowSpots, surfaceVerdict, thin } from "../src/surface";
 
 const reading = (patch: Partial<Smart> = {}): Smart => ({ passed: true, temperature: 30, powerOnHours: 1, powerCycles: 1, reallocated: 0, pending: 0, uncorrectable: 0, crc: 0, mediaErrors: null, programFails: 649, eraseFails: null, reported: 9, errorLog: 2, failingNow: [], attributes: [], wear: null, spare: null, critical: false, lastTest: null, testing: null, ...patch });
 
@@ -95,6 +95,22 @@ test("a piece written and read back; one byte changed is found where it is", asy
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// a failing disk drops off mid-write: dd dies, and that must end the piece, never the server (2026-11-30)
+test("dd dying while the pattern is written ends the piece with an error", async () => {
+  const p = await newPattern();
+  const wrote = await piecesForTests.writePiece("/dev/full", 0, BLOCK * 16, p, undefined, () => {});
+  expect("error" in wrote).toBe(true);
+});
+
+test("the pattern's stream gives the same bytes as its blocks, made one at a time", async () => {
+  const p = await newPattern();
+  const size = BLOCK * 2 + 4096;
+  const got = new Uint8Array(await new Response(patternStream(p, BLOCK, size)).arrayBuffer());
+  expect(got.length).toBe(size);
+  const want = new Uint8Array([...(await patternAt(p, BLOCK)), ...(await patternAt(p, BLOCK * 2)), ...(await patternAt(p, BLOCK * 3, 4096))]);
+  expect(Bun.hash(got)).toBe(Bun.hash(want));
 });
 
 test("slowedAt: where writing slowed for good, not a dip", async () => {

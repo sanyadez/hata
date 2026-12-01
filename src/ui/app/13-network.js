@@ -1409,6 +1409,7 @@ const spaces = {};
 const spaceApi = (at) => (at ? `/api/machines/${at}/docker` : "/api/docker");
 
 async function loadSpace(at = "") {
+  if (!at) void loadDockerPlace();
   try {
     spaces[at] = await api("GET", `${spaceApi(at)}/space`);
   } catch (e) {
@@ -1563,10 +1564,136 @@ function dockerSection(at = "") {
     );
   const recount = button(t("docker.recount"), { class: "small", onclick: () => (delete spaces[at], paintSpace(at), loadSpace(at)) }, "refresh");
   return [
+    ...(at ? [] : dockerPlaceCards()),
     uiCard({}, uiNotice({ tone: "info", text: [t(at ? "docker.leadMachine" : "docker.lead"), space.cache > 0 ? " " + t("docker.cache.line", { size: bytes(space.cache) }) : ""].join(""), action: recount, second: space.cache > 0 && button(t("docker.cache.clear"), { class: "small", onclick: pruneCache }) })),
     card(t("docker.images"), images, idle, pruneImages, t("docker.image"), images.map(imageRow), t("docker.none")),
     card(t("docker.volumes"), volumes, spare, pruneVolumes, t("docker.volume"), volumes.map(volumeRow), t("docker.noVolumes")),
   ];
+}
+
+/** Where Docker keeps its data on this server, and the last clean-up: `GET /api/docker/place` */
+let dockerPlaceNow = null;
+let dockerCounting = false;
+
+async function loadDockerPlace(count = false) {
+  if (count) dockerCounting = true;
+  try {
+    dockerPlaceNow = await api("GET", "/api/docker/place" + (count ? "?count=1" : ""));
+  } catch (e) {
+    dockerPlaceNow = { error: errorText(e) };
+  }
+  dockerCounting = false;
+  paintSpace("");
+}
+
+/** This server only: the folders Docker keeps, moving them to another disk, and what goes away by itself */
+function dockerPlaceCards() {
+  const p = dockerPlaceNow;
+  const d = state.settings?.docker ?? { dropOld: true, clean: false, time: "04:00", weekly: true };
+  const save = async (patch) => {
+    state.settings = await api("PUT", "/api/settings", { docker: { ...patch } });
+    paintSpace("");
+  };
+  const place = !p
+    ? uiCard({ title: t("docker.place.title") }, uiEmpty({ size: "loading", text: t("docker.counting") }))
+    : p.error
+      ? uiCard({ title: t("docker.place.title") }, uiEmpty({ size: "error", title: p.error }))
+      : uiCard(
+          {
+            title: t("docker.place.title"),
+            lead: t("docker.place.lead"),
+            actions: button(t("docker.place.move"), { class: "small", onclick: () => dockerMoveDialog(p) }, "folder"),
+          },
+          ...uiFacts([
+            [t("docker.place.docker"), h("span", { class: "mono" }, p.docker)],
+            p.containerd && [t("docker.place.images"), h("span", { class: "mono" }, p.containerd)],
+            ...p.disks.map((disk) => [t("docker.place.disk", { path: disk.path }), t("docker.place.free", { free: bytes(disk.free), size: bytes(disk.size), fs: disk.fstype })]),
+            [
+              t("docker.place.used"),
+              p.used != null
+                ? bytes(p.used)
+                : dockerCounting
+                  ? t("docker.counting")
+                  : button(t("docker.place.count"), { class: "small quiet", onclick: () => (paintSpace(""), loadDockerPlace(true)) }),
+            ],
+          ]),
+        );
+  const time = h("input", { type: "time", value: d.time, class: "short mono", "aria-label": t("docker.clean.time"), onchange: () => time.value && void save({ time: time.value }).catch((e) => toast(errorText(e), "error")) });
+  const last = p?.clean;
+  const cleanNow = button(t("docker.clean.now"), {
+    class: "small",
+    onclick: async () => {
+      cleanNow.setAttribute("aria-busy", "true");
+      try {
+        const done = await api("POST", "/api/docker/clean", {});
+        toast(t("docker.clean.done", { n: done.count, size: bytes(done.freed) }));
+        delete spaces[""];
+        await loadSpace("");
+      } catch (e) {
+        toast(errorText(e), "error");
+      } finally {
+        cleanNow.removeAttribute("aria-busy");
+      }
+    },
+  }, "trash");
+  const clean = uiCard(
+    { title: t("docker.clean.title"), lead: t("docker.clean.lead"), actions: cleanNow },
+    uiSetting({ name: t("docker.clean.dropOld"), explain: t("docker.clean.dropOldHint"), control: uiSwitch({ on: d.dropOld, label: t("docker.clean.dropOld"), onchange: (on) => save({ dropOld: on }) }) }),
+    uiSetting({
+      name: t("docker.clean.auto"),
+      explain: [t("docker.clean.autoHint"), last ? " " + t(last.ok ? "docker.clean.last" : "docker.clean.lastFailed", { when: ago(last.at), n: last.count, size: bytes(last.freed) }) : ""].join(""),
+      control: uiSwitch({ on: d.clean, label: t("docker.clean.auto"), onchange: (on) => save({ clean: on }) }),
+    }),
+    d.clean &&
+      uiSetting({
+        name: t("docker.clean.when"),
+        explain: state.settings?.systemTimezone,
+        control: uiLine([uiSegment([{ value: "week", label: t("docker.clean.weekly") }, { value: "day", label: t("docker.clean.daily") }], d.weekly ? "week" : "day", (v) => void save({ weekly: v === "week" }).catch((e) => toast(errorText(e), "error")), { label: t("docker.clean.when") }), time]),
+      }),
+  );
+  return [place, clean];
+}
+
+/** Moves Docker's folders to another disk: the folder chosen, checked, then the password */
+function dockerMoveDialog(p) {
+  const target = h("input", { type: "text", spellcheck: false, class: "mono", placeholder: "/mnt/disk/docker" });
+  const password = h("input", { type: "password", autocomplete: "current-password", required: true });
+  const error = h("p", { class: "error", role: "alert" });
+  const go = button(t("docker.place.go"), { class: "primary", disabled: true });
+  target.addEventListener("input", () => (go.disabled = !target.value.trim().startsWith("/")));
+  let dialog;
+  go.onclick = async () => {
+    error.textContent = "";
+    go.disabled = true;
+    const path = target.value.trim();
+    try {
+      await api("POST", "/api/docker/place", { path, dry: true });
+      if (!password.value) {
+        password.focus();
+        throw new Error(t("docker.place.passwordFirst"));
+      }
+      const res = await api("POST", "/api/docker/place", { path, password: password.value });
+      dialog.close();
+      jobDialog(res.job, "dockermove", "", () => {
+        dockerPlaceNow = null;
+        delete spaces[""];
+        void loadSpace("");
+      });
+    } catch (e) {
+      error.textContent = errorText(e);
+      go.disabled = false;
+    }
+  };
+  dialog = openDialog(
+    "wide",
+    h("h2", null, t("docker.place.moveTitle")),
+    h("p", { class: "muted" }, t("docker.place.moveLead", { from: [p.docker, p.containerd].filter(Boolean).join(", ") })),
+    uiField(t("docker.place.target"), uiAffix(target, button(t("data.choose"), { onclick: () => folderPicker({ title: t("docker.place.target"), start: target.value.startsWith("/") ? target.value : "/mnt", confirmLabel: t("edit.pickHere"), action: (path) => void ((target.value = path.replace(/\/$/, "") + "/docker"), (go.disabled = false)) }) }, "folder")), t("docker.place.targetHint"), { group: true }),
+    uiNotice({ tone: "warn", text: p.used != null ? t("docker.place.warn", { used: bytes(p.used) }) : t("docker.place.warnAll") }),
+    uiField(t("account.password"), password, t("docker.place.passwordHint")),
+    error,
+    h("footer", null, closeButton(() => dialog, t("common.cancel")), go),
+  );
 }
 
 let imagesTimer;

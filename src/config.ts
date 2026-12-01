@@ -39,7 +39,7 @@ if (stateIsMissing(DATA_DIR)) {
 mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 
 /** What must not be read by anyone but Hata: password hashes, sessions, keys, tokens */
-export const SECRET_NAMES = ["users.json", "sessions.json", "setup-token", "invites.json", "notify.json", "certs", "backup-remote.json", "backup-key", "backup-key.pub", "backup-known-hosts", "agents.json", "oauth.json", "assistant.json", "assistant-chats.json", "wireguard.json", "netplaces.json", "net-known-hosts", "proxmox.json", "links.json", "homeassistant.json", "qbittorrent.json", "frigate.json", "dns-api.json"];
+export const SECRET_NAMES = ["users.json", "sessions.json", "setup-token", "invites.json", "notify.json", "certs", "backup-remote.json", "backup-key", "backup-key.pub", "backup-known-hosts", "agents.json", "oauth.json", "assistant.json", "assistant-chats.json", "wireguard.json", "netplaces.json", "net-known-hosts", "proxmox.json", "links.json", "homeassistant.json", "qbittorrent.json", "frigate.json", "dns-api.json", "erase-passwords.json"];
 
 /**
  * Where the secrets lie. For the installed service that is `/etc/hata`, whatever the configuration
@@ -107,6 +107,8 @@ export interface Settings {
   local: { enabled: boolean; name: string };
   /** Newer images in the registries: looking for them, and updating the apps by itself */
   images: ImageSettings;
+  /** What Docker leaves behind: older images after an update, and a regular clean-up (`dockerspace.ts`) */
+  docker: DockerSettings;
   /** Disks: whether a USB disk that is plugged in is mounted by itself */
   /** `ignored` — disks nothing uses that the person said not to mention again, by serial number */
   storage: { automount: boolean; ignored: string[]; smart: SmartLimits; /** How long a hard disk waits idle before it stops spinning, minutes, by serial */ sleep: Record<string, number> };
@@ -197,6 +199,17 @@ export interface ImageSettings {
   exclude: string[];
 }
 
+export interface DockerSettings {
+  /** After an app's update went well, the images its containers ran before are taken away when nothing else uses them */
+  dropOld: boolean;
+  /** Images no container uses and nothing installed names, and the build cache, taken away by themselves */
+  clean: boolean;
+  /** Local time of that, HH:MM */
+  time: string;
+  /** Once a week (on Sundays) instead of every day */
+  weekly: boolean;
+}
+
 export interface BackupSettings {
   /** Back up every included app once a day */
   enabled: boolean;
@@ -250,6 +263,7 @@ const DEFAULTS: Settings = {
   backup: { enabled: false, time: "03:00", keep: 7, dir: "", beforeUpdate: true, exclude: [], folders: {} },
   access: {},
   images: { check: true, auto: false, time: "04:30", exclude: [] },
+  docker: { dropOld: true, clean: false, time: "04:00", weekly: true },
   https: { mode: "off", domain: "", email: "", wildcard: "off" },
   local: { enabled: true, name: "hata.local" },
   storage: { automount: false, ignored: [], smart: DEFAULT_SMART, sleep: {} },
@@ -307,6 +321,7 @@ export const settings: Settings = {
   // a settings file written by an older version has no such section, or only part of it
   backup: { ...DEFAULTS.backup, ...(isPlainObject(saved.backup) ? saved.backup : {}) },
   images: { ...DEFAULTS.images, ...(isPlainObject(saved.images) ? saved.images : {}) },
+  docker: { ...DEFAULTS.docker, ...(isPlainObject(saved.docker) ? saved.docker : {}) },
   snapraid: { ...DEFAULTS.snapraid, ...(isPlainObject(saved.snapraid) ? saved.snapraid : {}) },
   access: isPlainObject(saved.access) ? (saved.access as Record<string, AppAccess>) : {},
   folders: Array.isArray(saved.folders) ? saved.folders.filter((path): path is string => typeof path === "string") : [],
@@ -463,6 +478,17 @@ export function updateSettings(patch: Record<string, unknown>): string | null {
     // nothing is updated on the word of a check that no longer runs
     if (!images.check) images.auto = false;
     next.images = images;
+  }
+  if ("docker" in patch) {
+    const d = patch.docker;
+    if (!isPlainObject(d)) return "settings.badDocker";
+    const docker = { ...next.docker };
+    for (const key of ["dropOld", "clean", "weekly"] as const) if (key in d) docker[key] = d[key] === true;
+    if ("time" in d) {
+      if (typeof d.time !== "string" || !TIME_RE.test(d.time)) return "settings.badTime";
+      docker.time = d.time;
+    }
+    next.docker = docker;
   }
   if ("update" in patch) {
     const u = patch.update;

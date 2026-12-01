@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ContainerSummary, DiskUsage } from "../src/docker";
-import { describeSpace } from "../src/dockerspace";
+import { describeSpace, leftBehind } from "../src/dockerspace";
 
 const id = (n: number) => "sha256:" + String(n).repeat(64).slice(0, 64);
 const container = (name: string, image: string, over: Partial<ContainerSummary> = {}): ContainerSummary => ({ Id: name.padEnd(64, "0"), Names: ["/" + name], Image: "", ImageID: image, State: "running", Status: "", Labels: {}, Ports: [], ...over });
@@ -41,4 +41,18 @@ test("describeSpace: who uses each image and volume, the unused and largest firs
   ]);
   expect(space.cache).toBe(30);
   expect(describeSpace({ Images: null, Volumes: null, BuildCache: null }, [], {})).toEqual({ images: [], volumes: [], cache: 0 });
+});
+
+test("leftBehind: an image goes only when no container is made from it and no installed app names it", () => {
+  const images = new Map([
+    [id(1), ["ghcr.io/home-assistant/home-assistant:2026.11.2"]],
+    [id(2), ["ghcr.io/home-assistant/home-assistant:2026.11.3"]],
+    [id(3), ["<none>:<none>"]],
+    [id(4), ["docker.io/library/nginx:latest"]],
+  ]);
+  const named = { ha: ["ghcr.io/home-assistant/home-assistant:2026.11.3"], web: ["nginx"] };
+  // 2 runs, 4 is named by "web" (no tag means latest), 5 is gone already
+  const out = leftBehind([id(1), id(2), id(3), id(4), id(5), id(1)], images, [id(2)], named);
+  expect(out.gone).toEqual([id(1), id(3)]);
+  expect(out.kept).toEqual([{ id: id(4), apps: ["web"] }]);
 });

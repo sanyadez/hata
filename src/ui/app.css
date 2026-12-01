@@ -1078,8 +1078,9 @@ button.ui-dmap-piece:active { background: var(--border); }
 .ui-tile.ui-small .ui-tile-icon { width: 32px; height: 32px; border-radius: 8px; }
 .ui-tile.ui-small .ui-tile-name { font-size: 13px; }
 .ui-tile.ui-media { height: auto; padding: 0; overflow: hidden; align-content: start; }
-.ui-tile.ui-media .ui-tile-picture { aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--surface-2); color: var(--faint); }
-.ui-tile.ui-media .ui-tile-picture > img { width: 100%; height: 100%; object-fit: cover; }
+.ui-tile.ui-media .ui-tile-picture { aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--surface-2); color: var(--faint); position: relative; overflow: hidden; }
+/* a picture of another shape is cut to the box, never stretches it: a 4:3 frame hid the name under it */
+.ui-tile.ui-media .ui-tile-picture > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .ui-tile.ui-media .ui-tile-top { padding: 8px 12px 10px; }
 .ui-tile.ui-media .ui-tile-name { font-size: 13px; }
 .ui-tile.ui-add { display: flex; align-items: center; justify-content: center; gap: 8px; border: 1.5px dashed var(--border-strong); background: none; color: var(--muted); font-weight: 600; font-size: 13px; }
@@ -1156,7 +1157,6 @@ button.ui-dmap-piece:active { background: var(--border); }
 /* the column of actions is as wide as what it holds and never cut */
 .ui-table td:last-child:not(:first-child) { max-width: none; width: 1%; overflow: visible; }
 .ui-table td .btn { flex: none; }
-.ui-tiles:not(.ui-sites, .ui-pictures, .ui-buttons), .ui-tiles.ui-described, .ui-tiles.ui-small { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 /* a phone: tiles become rows (Home's, media and the adding one stay as they are) */
 @media (max-width: 640px) {
   .ui-tiles:not(.ui-sites, .ui-pictures, .ui-buttons), .ui-tiles.ui-described { grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -1326,6 +1326,8 @@ button.ui-chip:active:not(.active) { background: var(--border); }
 .ui-check { display: flex; gap: 10px; align-items: flex-start; overflow-wrap: anywhere; min-width: 0; cursor: pointer; }
 .ui-check-text { display: grid; gap: 2px; min-width: 0; }
 .ui-check-hint { color: var(--muted); font-size: 12px; }
+.ui-check:has(> input:disabled) { cursor: default; }
+.ui-check:has(> input:disabled) > .ui-check-text > span:first-child { color: var(--faint); }
 .ui-line.ui-end { justify-content: flex-end; }
 .ui-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: auto; }
 .ui-subhead { display: grid; gap: 6px; min-width: 0; }

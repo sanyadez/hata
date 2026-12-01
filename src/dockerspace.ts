@@ -3,11 +3,15 @@
  * container uses, and taking away what nothing uses. Docker leaves behind an older image after every
  * update and the volumes of a project removed without them; this is where they are seen and cleared.
  */
+import { join } from "node:path";
 import { record } from "./activity";
-import { AppError, installedNames, viewOf, viewOfFiles, type AppFiles } from "./apps";
+import { AppError, installedNames, onAfterUpdate, viewOf, viewOfFiles, type AppFiles, type Log } from "./apps";
 import type { Compose } from "./appform";
+import { bus } from "./bus";
+import { DATA_DIR, settings } from "./config";
+import { isPlainObject, readJsonFile, writeJsonAtomic } from "./fsutil";
 import { call, machine } from "./machines";
-import { diskUsage, listContainers, PROJECT_LABEL, pruneBuildCache, pruneImages, pruneVolumes, removeImage, removeVolume, type ContainerSummary, type DiskUsage } from "./docker";
+import { diskUsage, listContainers, listImages, PROJECT_LABEL, pruneBuildCache, pruneImages, pruneVolumes, removeImage, removeVolume, untagImage, type ContainerSummary, type DiskUsage } from "./docker";
 
 /** Who uses an image or a volume: a container, and the app it belongs to when it is a compose project */
 export interface User {
@@ -176,4 +180,120 @@ export async function prune(kind: "images" | "volumes" | "cache", user: string, 
   const freed = done.SpaceReclaimed || gone.reduce((n, name) => n + (before.get(name) ?? 0), 0);
   record(`system.docker.prune.${kind}`, { user, ...said(docker), detail: kind === "volumes" ? `${gone.length}, ${amount(freed)}` : amount(freed) });
   return { count: gone.length, freed };
+}
+
+// --- What is left behind, taken away by itself -----------------------------------------------------------
+
+/**
+ * Which of these images may go: no container is made from it and no installed app's compose file names
+ * it (that app would download it again). Pure. `images` — id → its names; `containers` — the image ids
+ * containers are made from; `named` — installed app → the references its compose file names.
+ */
+export function leftBehind(ids: string[], images: Map<string, string[]>, containers: string[], named: Record<string, string[]>): { gone: string[]; kept: { id: string; apps: string[] }[] } {
+  const gone: string[] = [];
+  const kept: { id: string; apps: string[] }[] = [];
+  for (const id of new Set(ids)) {
+    if (!images.has(id) || containers.includes(id)) continue;
+    const tags = images.get(id)!.filter((tag) => tag !== "<none>:<none>").map(shortName);
+    const apps = Object.entries(named).filter(([, refs]) => refs.some((ref) => tags.includes(tagged(ref)))).map(([app]) => app);
+    if (apps.length) kept.push({ id, apps });
+    else gone.push(id);
+  }
+  return { gone, kept };
+}
+
+/** Takes one image away by its names (none of them forced), or by its id when it has none */
+async function takeAway(id: string, names: string[]): Promise<void> {
+  for (const name of names.filter((tag) => tag !== "<none>:<none>")) await untagImage(name);
+  // the last name took the image with it; an image without names goes by its id
+  if (!names.some((tag) => tag !== "<none>:<none>")) await untagImage(id);
+}
+
+/** After an update: the images the app ran before, now used by nothing */
+async function dropPrevious(_name: string, before: string[], log: Log): Promise<void> {
+  if (!settings.docker.dropOld) return;
+  const [images, containers, named] = await Promise.all([listImages(), listContainers(), here.named()]);
+  const byId = new Map(images.map((i) => [i.Id, i.RepoTags ?? []]));
+  const { gone, kept } = leftBehind(before, byId, containers.map((c) => c.ImageID), named);
+  for (const { id, apps } of kept) log(`Kept the previous image ${byId.get(id)?.[0] ?? short(id)}: ${apps.join(", ")} name it`);
+  let freed = 0;
+  for (const id of gone) {
+    const image = images.find((i) => i.Id === id)!;
+    const shown = (image.RepoTags ?? []).filter((tag) => tag !== "<none>:<none>").map(shortName)[0] ?? short(id);
+    try {
+      await takeAway(id, image.RepoTags ?? []);
+      freed += image.Size;
+      log(`Took away the previous image ${shown} (${amount(image.Size)})`);
+    } catch (e) {
+      log(`Could not take away the previous image ${shown}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  if (gone.length > 1 && freed) log(`Room given back: ${amount(freed)}`);
+}
+onAfterUpdate(dropPrevious);
+
+interface CleanState {
+  /** When it last ran (by the clock or by hand) */
+  at: number;
+  ok: boolean;
+  count: number;
+  freed: number;
+}
+
+const CLEAN_FILE = join(DATA_DIR, "docker-clean.json");
+let cleanState: CleanState | null = readJsonFile<CleanState | null>(CLEAN_FILE, null, isPlainObject);
+let cleaning: Promise<{ count: number; freed: number }> | null = null;
+
+export const lastClean = (): CleanState | null => cleanState;
+
+/**
+ * Takes away the images no container uses and no installed app names, and the build cache: what is
+ * safe to lose — everything of it can be downloaded again. Volumes are never touched: they hold data.
+ */
+export function cleanDocker(user: string): Promise<{ count: number; freed: number }> {
+  cleaning ??= (async () => {
+    try {
+      const [images, containers, named] = await Promise.all([listImages(), listContainers(), here.named()]);
+      const byId = new Map(images.map((i) => [i.Id, i.RepoTags ?? []]));
+      const { gone } = leftBehind([...byId.keys()], byId, containers.map((c) => c.ImageID), named);
+      let count = 0;
+      let freed = 0;
+      for (const id of gone) {
+        try {
+          await takeAway(id, byId.get(id)!);
+          count++;
+          freed += images.find((i) => i.Id === id)!.Size;
+        } catch (e) {
+          // an image another one is built on goes with it, or it is used by now: left for the next time
+          console.error(`Could not take away image ${short(id)}:`, e instanceof Error ? e.message : e);
+        }
+      }
+      freed += (await pruneBuildCache().catch(() => ({ SpaceReclaimed: 0 }))).SpaceReclaimed;
+      cleanState = { at: Date.now(), ok: true, count, freed };
+      record("system.docker.cleaned", { user, detail: `${count}, ${amount(freed)}` });
+      return { count, freed };
+    } catch (e) {
+      cleanState = { at: Date.now(), ok: false, count: 0, freed: 0 };
+      throw e;
+    } finally {
+      writeJsonAtomic(CLEAN_FILE, cleanState);
+      cleaning = null;
+      bus.publish("apps");
+    }
+  })();
+  return cleaning;
+}
+
+/** Runs the clean-up at its time: every day, or on Sundays */
+export function startDockerClean(): void {
+  let lastDay = "";
+  setInterval(() => {
+    const d = settings.docker;
+    if (!d.clean) return;
+    const now = new Date();
+    const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    if (time !== d.time || lastDay === now.toDateString() || (d.weekly && now.getDay() !== 0)) return;
+    lastDay = now.toDateString();
+    void cleanDocker("schedule").catch((e) => console.error("Could not clean Docker up:", e instanceof Error ? e.message : e));
+  }, 20_000);
 }
