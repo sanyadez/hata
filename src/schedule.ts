@@ -7,6 +7,7 @@ import { record } from "./activity";
 import { AppError } from "./apps";
 import { lastBackupRun } from "./backup";
 import { settings, updateSettings } from "./config";
+import { lastClean } from "./dockerspace";
 import { imagesStatus } from "./images";
 import { moduleOn } from "./moduleruns";
 import { scheduledHosts, setSchedule } from "./proxmox";
@@ -32,6 +33,8 @@ function timedNow(): Timed[] {
   // a server Hata cannot replace itself on has no update by itself to schedule
   if (!updateStatus().unsupported) list.push({ id: "update", kind: "update", time: settings.update.time, on: settings.update.auto, href: "#/settings/about", touches: ["hata"] });
   list.push({ id: "images", kind: "images", time: settings.images.time, on: settings.images.check && settings.images.auto, href: "#/apps-options", touches: ["apps"] });
+  const clean = lastClean();
+  list.push({ id: "dockerclean", kind: "dockerclean", time: settings.docker.time, on: settings.docker.clean, ...(settings.docker.weekly ? { weekday: 0 } : {}), last: clean ? { at: clean.at, ok: clean.ok } : null, href: "#/machines/this/docker", touches: ["apps"] });
   if (moduleOn("raid") && settings.snapraid.parity && settings.snapraid.data.length) {
     const sync = arrayReport().lastSync;
     list.push({ id: "snapraid", kind: "snapraid", time: settings.snapraid.time, on: true, scrub: settings.snapraid.scrub, last: sync ? { at: sync.at, ok: sync.ok } : null, href: "#/storage/raid", touches: ["disks"] });
@@ -88,7 +91,7 @@ export function moveTime(id: string, time: unknown, by: string): void {
     }
     return;
   }
-  const key = entry.kind === "backups" ? "backup" : entry.kind;
+  const key = entry.kind === "backups" ? "backup" : entry.kind === "dockerclean" ? "docker" : entry.kind;
   const error = updateSettings({ [key]: { time } });
   if (error) throw new AppError(error);
   record("schedule.moved", { user: by, detail: `${id} ${time}` });

@@ -43,7 +43,8 @@ import { installOne, removeOne, toolsReport } from "./tools";
 import { checkUpdates, packageUpdates, startSysUpdates, sysUpdatesTrouble, upgrade as upgradeSystem } from "./sysupdates";
 import { checkPlan, readPlan, runPlan } from "./diskplan";
 import { ArrayError, arrayReport, arrayTrouble, bringBack, bringBackFile, goneList, lookAgain, rebuild as rebuildParity, repair as repairArray, scrub as scrubArray, setUp as setUpArray, stop as stopArray, sync as syncArray, turnOff as turnOffArray } from "./snapraid";
-import { dockerSpace, dropImage, dropVolume, prune as pruneDocker } from "./dockerspace";
+import { cleanDocker, dockerSpace, dropImage, dropVolume, lastClean, prune as pruneDocker, startDockerClean } from "./dockerspace";
+import { dockerPlace, moveDocker, resumeDockerMove } from "./dockermove";
 import { bestWay, eraseWays, isEraseHow, type EraseHow } from "./flash";
 import { enableTrim, flashFacts, trimState } from "./flashcare";
 import { writeTestDisk, ignoreDisk, unusedDisks, absent, onDiskBack, connectVolume, disconnect, whyKept, checkVolume, wipeDisk, formatDisk, mergeFolders, mountingReport, relabel, startMounting, partsOf, resizePart, deletePart, type Outcome } from "./mounting";
@@ -2048,6 +2049,22 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   // Docker itself, for a server that has none: the button on the home page
   if (path === "/api/docker" && method === "GET") return json({ ...(await dockerInfo()), install: DOCKER_INSTALL_COMMAND });
   if (path === "/api/docker/install" && method === "POST") return json({ job: installDocker(user.name).id }, 202);
+  // where Docker keeps its data, moving it to another disk, and its regular clean-up — this server only
+  if (path === "/api/docker/place" && method === "GET") {
+    server.timeout(req, 0);
+    return json({ ...(await dockerPlace(url.searchParams.get("count") === "1")), clean: lastClean() });
+  }
+  if (path === "/api/docker/place" && method === "POST") {
+    const b = await body(req);
+    if (b.dry === true) return json({ ok: (await moveDocker(b.path, user.name, true)) === null });
+    // every app stops while Docker's folders are copied: asked like erasing a disk
+    if (!(await checkOwnPassword(user, b.password))) return fail(400, "auth.wrongPassword");
+    return json({ job: (await moveDocker(b.path, user.name))!.id }, 202);
+  }
+  if (path === "/api/docker/clean" && method === "POST") {
+    server.timeout(req, 0);
+    return json(await cleanDocker(user.name));
+  }
   // images and volumes — of this server, or of a machine (`/api/machines/<id>/docker/…`): what uses
   // them, and taking away what nothing uses (never through MCP)
   const dockerOf = /^\/api\/(?:machines\/([a-f0-9]{8})\/)?docker\/(.+)$/.exec(path);
@@ -3712,6 +3729,7 @@ export async function serve(): Promise<void> {
     },
   });
   startSysUpdates();
+  startDockerClean();
   // apps Docker could not start while their disk was away are started once it is back
   onScheduledRun((run) => void sendBackupRun(run).catch(() => {}));
   onDiskBack((paths) => void startAfterDisk(paths).catch((e) => console.error("Could not start the apps of a disk that came back:", e instanceof Error ? e.message : e)));
@@ -3719,6 +3737,7 @@ export async function serve(): Promise<void> {
   startNetwork();
   startTrash();
   void resumeCopies();
+  void resumeDockerMove();
   scheduleStoreSync();
   offerSpecs(storeIntegrations);
   scheduleBackups();

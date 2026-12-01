@@ -9,9 +9,9 @@
 export type Touches = "hata" | "apps" | "disks" | "elsewhere";
 
 export interface Timed {
-  /** `backups`, `update`, `images`, `snapraid`, `pve:<id>` */
+  /** `backups`, `update`, `images`, `dockerclean`, `snapraid`, `pve:<id>` */
   id: string;
-  kind: "backups" | "update" | "images" | "snapraid" | "proxmox" | "power";
+  kind: "backups" | "update" | "images" | "dockerclean" | "snapraid" | "proxmox" | "power";
   /** HH:MM, local */
   time: string;
   on: boolean;

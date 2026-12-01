@@ -59,7 +59,7 @@ function assertInstalled(name: string): void {
 
 // --- Jobs -------------------------------------------------------------------------------------------
 
-export type JobKind = "install" | "update" | "start" | "stop" | "restart" | "remove" | "apply" | "backup" | "restore" | "import" | "move" | "docker" | "tailscale" | "copyin" | "filecopy" | "filemove" | "transfer" | "moveapp" | "extract" | "format" | "fsck" | "wipe" | "surface" | "writetest" | "image" | "restoreimage" | "pool" | "sysupdate" | "guest" | "client" | "template" | "clone" | "resize" | "incus" | "container" | "disc" | "upload" | "tv";
+export type JobKind = "install" | "update" | "start" | "stop" | "restart" | "remove" | "apply" | "backup" | "restore" | "import" | "move" | "docker" | "dockermove" | "tailscale" | "copyin" | "filecopy" | "filemove" | "transfer" | "moveapp" | "extract" | "format" | "fsck" | "wipe" | "surface" | "writetest" | "image" | "restoreimage" | "pool" | "sysupdate" | "guest" | "client" | "template" | "clone" | "resize" | "incus" | "container" | "disc" | "upload" | "tv";
 
 export interface Job {
   id: string;
@@ -951,6 +951,23 @@ export function onBeforeUpdate(hook: (name: string, log: Log) => Promise<void>):
 }
 
 /**
+ * Runs after an update brought the app's containers up: `before` — the images its containers ran until
+ * then. The Docker module takes away those nothing uses any more. A failure there is said, never the update's.
+ */
+let afterUpdate: ((name: string, before: string[], log: Log) => Promise<void>) | null = null;
+export function onAfterUpdate(hook: (name: string, before: string[], log: Log) => Promise<void>): void {
+  afterUpdate = hook;
+}
+
+/** The images the app's containers run now */
+const imagesNow = async (name: string): Promise<string[]> => [...new Set((await listContainers().catch(() => [])).filter((c) => c.Labels[PROJECT_LABEL] === name).map((c) => c.ImageID))];
+
+async function updated(name: string, before: string[], log: Log): Promise<void> {
+  if (!afterUpdate || !before.length) return;
+  await afterUpdate(name, before, log).catch((e) => log(`Could not take the previous images away: ${e instanceof Error ? e.message : String(e)}`));
+}
+
+/**
  * Whether a stopped container is one Docker could not start because its disk was away: it has a restart
  * policy that would have run it, Docker kept the error of the start, and a folder it mounts lies on one
  * of the disks that came back. A container somebody stopped carries no error, so it stays stopped.
@@ -996,8 +1013,10 @@ export function appAction(name: string, action: string, user: string): Job {
       return startJob(name, "update", user, async (log) => {
         writeEnv(name);
         await beforeUpdate?.(name, log);
+        const before = await imagesNow(name);
         await dc(name, ["pull"], log);
         await dc(name, ["up", "-d", "--remove-orphans"], log);
+        await updated(name, before, log);
       });
     default:
       throw new AppError("app.badAction");
@@ -1173,9 +1192,11 @@ export function applyStoreUpdate(name: string, user: string): Job {
     const view = plan.hata ? viewOf(name)! : plan.merged;
     if (plan.hata) normalize(view, settings.dataRoot, name);
     const made = createDataDirs(view, plan.hata ? settingFolders(plan.hata.meta, appEnv(name)) : []);
+    const ran = await imagesNow(name);
     await dc(name, ["pull"], log);
     await giveToImageUsers(view, made, log);
     await dc(name, ["up", "-d", "--remove-orphans"], log);
+    await updated(name, ran, log);
   });
 }
 
@@ -1198,7 +1219,10 @@ export function applyCompose(name: string, text: unknown, user: string): Job {
       writeTextAtomic(composeFile(name), previous);
       throw e;
     }
+    // another tag of an image is an update too: the one it ran before is left behind
+    const ran = await imagesNow(name);
     await dc(name, ["up", "-d", "--remove-orphans"], log);
+    await updated(name, ran, log);
   });
 }
 
