@@ -2493,7 +2493,11 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
       const detail = await appDetail(name, language(url));
       return json(user.role === "admin" ? detail : { ...detail, tips: "", login: null });
     }
-    if (sub === "login" && method === "POST") return json(await revealLogin(name, user.name));
+    if (sub === "login" && method === "POST") {
+      // the password of an app just started is waited for in its log, up to 20 s: past the default idle limit
+      server.timeout(req, 60);
+      return json(await revealLogin(name, user.name, url.searchParams.has("wait")));
+    }
     if (!sub && method === "DELETE") return json({ job: removeApp(name, url.searchParams.get("data") === "1", user.name).id }, 202);
     if (sub === "stats" && method === "GET") return json(await appStats(name));
     if (sub === "backups" && method === "GET") return json(listSnapshots(name));
@@ -3433,7 +3437,10 @@ async function machinesApi(req: Request, url: URL, server: Server<unknown>, by: 
       return json(job ? { job: job.id } : { ok: true });
     }
     if (part === "compose" && method === "PUT") return json({ job: (await applyMachineCompose(id, name, (await body(req)).compose, by)).id }, 202);
-    if (part === "login" && method === "POST") return json(await revealMachineLogin(id, name, by));
+    if (part === "login" && method === "POST") {
+      server.timeout(req, 60);
+      return json(await revealMachineLogin(id, name, by, url.searchParams.has("wait")));
+    }
     if (part === "logs" && method === "GET") {
       server.timeout(req, 0);
       return new Response(machineAppLogs(id, name, req.signal), { headers: { ...SECURITY_HEADERS, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
