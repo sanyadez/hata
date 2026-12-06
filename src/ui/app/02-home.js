@@ -176,7 +176,8 @@ function renderSystem() {
   const disk = s.disks[s.disks.length - 1];
   const diskCell = document.getElementById("kpi-disk");
   if (diskCell) diskCell.hidden = !disk;
-  if (disk) {
+  // the card of the numbers may be off Home (taken off while arranging): nothing to fill then
+  if (disk && diskCell) {
     const percent = Math.round((disk.used / disk.total) * 100);
     setKpi("disk", String(percent), "%", t("sys.free", { free: bytes(disk.total - disk.used), total: bytes(disk.total) }), uiMeter(percent), level(percent));
     const label = diskCell.querySelector(".clip");
