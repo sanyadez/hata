@@ -16,7 +16,8 @@ import { agentUser, allows, cannotGrant, cleanName, createKey, grantKey, keyOf, 
 import type { Level } from "./agents";
 import { Desk } from "./approvals";
 import { answerCall, assistantConfig, configured as assistantReady, findChat, listChats, ModelError, modelsFor, removeChat, retry as retryAssistant, say as sayToAssistant, shownChat, shownConfig as shownAssistant, stopChat, updateAssistant } from "./assistant";
-import { AppError, appAction, startAfterDisk, startJob, stoppable, stopJob, jobToTell, type Job, installedNames, jobFinished, appEnv, appDetail, appLogs, appIcon, appSettings, appStats, applyCompose, ICON_MIME, MAX_ICON, removeAppIcon, setAppIcon, applySettings, installFromSettings, applyStoreUpdate, composeText, revealLogin, getJob, installCustom, installFromStore, listApps, listJobs, onAppRemoved, planStoreUpdate, refreshAppUrls, removeApp, storeAppDetail, updateChanges, updateNotes, viewOf } from "./apps";
+import { giveDataFolder } from "./dataowners";
+import { AppError, folderFit, keepOwnersChoice, appAction, startAfterDisk, startJob, stoppable, stopJob, jobToTell, type Job, installedNames, jobFinished, appEnv, appDetail, appLogs, appIcon, appSettings, appStats, applyCompose, ICON_MIME, MAX_ICON, removeAppIcon, setAppIcon, applySettings, installFromSettings, applyStoreUpdate, composeText, revealLogin, getJob, installCustom, installFromStore, listApps, listJobs, onAppRemoved, planStoreUpdate, refreshAppUrls, removeApp, storeAppDetail, updateChanges, updateNotes, viewOf } from "./apps";
 import { certificateStates, challengeResponse, ensureCertificates, isWildcard, loadCertificates, type StoredCertificate } from "./acme";
 import { manualDone, setWildcard, wildcardReport, wildcardTrouble } from "./wildcard";
 import { attention } from "./attention";
@@ -106,7 +107,7 @@ import { act, changeConnection, connect as connectService, connectionView, conne
 import { act as haAct, addServer as addHa, allowProxy as haAllowProxy, changeServer as changeHa, discover as discoverHa, entities as haEntities, forgetUser as haForgetUser, homeAssistantTrouble, installUpdate as haInstallUpdate, makeBackup as haMakeBackup, removeServer as removeHa, renameEntity as haRename, server as haServer, servers as haServers, tileStates as haTileStates, visibleTo as haVisibleTo } from "./homeassistant";
 import { sees as haSees } from "./ha";
 import { dockerInfo, type DockerInfo, listContainers, watchEvents } from "./docker";
-import { abortUpload, copyIn, sizeOf, resumeCopies, locate, validName, archivePlan, dropFavorites, emptyTrash, favoritesOf, setFavorite, extract as extractArchive, find as findFiles, list as listFiles, makeFile, makeFolder, pinFolder, pinnedFolders, readable, readText, remove as removeFiles, rename as renameFile, restore as restoreFiles, setTrashDays, startTrash, summary as filesSummary, transfer, trash, upload, writeText } from "./files";
+import { abortUpload, fileAccessOf, setFileAccess, copyIn, sizeOf, resumeCopies, locate, validName, archivePlan, dropFavorites, emptyTrash, favoritesOf, setFavorite, extract as extractArchive, find as findFiles, list as listFiles, makeFile, makeFolder, pinFolder, pinnedFolders, readable, readText, remove as removeFiles, rename as renameFile, restore as restoreFiles, setTrashDays, startTrash, summary as filesSummary, transfer, trash, upload, writeText } from "./files";
 import { adoptProject, casaosState, containerDraft, importCount, importList, moveInCasaos, projectDraft, rebuildContainer } from "./import";
 import { accessOf, dropAccess, dropUser, gateTarget, guard, guardsOf, mayOpen, otherPorts, MAX_APP_BODY, page, passToApp, setAccess, startGates, tunnelHandlers } from "./gate";
 import { addName, changeName, domainsReport, nameOf as domainName, onNamesChanged, removeName, upstream as domainUpstream } from "./domains";
@@ -2424,6 +2425,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   }
 
   // a `docker run` command read into the form of a custom app; nothing is installed here
+  if (path === "/api/folder-fit" && method === "POST") return json(await folderFit(await body(req)));
   if (path === "/api/dockerrun" && method === "POST") {
     const run = parseDockerRun((await body(req)).command);
     return typeof run === "string" ? fail(400, run) : json(run);
@@ -2437,7 +2439,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
         typeof data.store === "string"
           ? await installFromStore(data.store, String(data.name ?? ""), data.form, user.name)
           : isPlainObject(data.settings)
-            ? await installFromSettings(data.name, data.settings, user.name, language(url))
+            ? (keepOwnersChoice(String(data.name ?? ""), (data.settings as Record<string, unknown>).owners), await installFromSettings(data.name, data.settings, user.name, language(url)))
             : await installCustom(data.name, data.compose, user.name);
       return json({ job: job.id, app: job.app }, 202);
     }
@@ -2525,7 +2527,13 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
       return json({ icon: "" });
     }
     if (sub === "settings" && method === "GET") return json({ ...appSettings(name, language(url)), memoryTotal: Math.round(systemStatus().memory.total / 1024 ** 2) });
-    if (sub === "settings" && method === "PUT") return json({ job: applySettings(name, await body(req), user.name, language(url)).id }, 202);
+    if (sub === "settings" && method === "PUT") {
+      const data = await body(req);
+      // what to do with folders the app cannot write to is known before the job reaches `up`
+      keepOwnersChoice(name, data.owners);
+      const job = applySettings(name, data, user.name, language(url));
+      return json({ job: job.id }, 202);
+    }
     if (sub === "compose" && method === "GET") return json({ compose: composeText(name) });
     if (sub === "compose" && method === "PUT") return json({ job: applyCompose(name, (await body(req)).compose, user.name).id }, 202);
     if (sub === "logs" && method === "GET") {
@@ -2801,6 +2809,11 @@ async function files(req: Request, url: URL, server: Server<unknown>, by: string
   if (path === "/api/files/raw" && method === "GET") return sendFile(req, q.get("path"), q.get("download") === "1");
   if (path === "/api/files/summary" && method === "POST") return json(await filesSummary((await body(req)).paths));
   if (path === "/api/files/size" && method === "POST") return json(await sizeOf((await body(req)).path));
+  if (path === "/api/files/access" && method === "GET") return json(fileAccessOf(q.get("path")));
+  if (path === "/api/files/access" && method === "POST") {
+    server.timeout(req, 0);
+    return json(await setFileAccess(await body(req), by));
+  }
   if (path === "/api/files/zip" && method === "GET") {
     const plan = await archivePlan(q.getAll("path"));
     server.timeout(req, 0);
@@ -3744,6 +3757,8 @@ export async function serve(): Promise<void> {
   startNetwork();
   startTrash();
   void resumeCopies();
+  // once: what of root's lies in the data folder becomes the apps' user's, a few minutes after the start
+  setTimeout(() => void giveDataFolder().catch((e) => console.error("Could not give the data folder to the apps' user:", e instanceof Error ? e.message : e)), 2 * 60_000);
   void resumeDockerMove();
   scheduleStoreSync();
   offerSpecs(storeIntegrations);

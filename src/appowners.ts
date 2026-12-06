@@ -118,3 +118,24 @@ export function canWrite(folder: Owner, who: Who): boolean {
   if (folder.gid === who.gid) return (folder.mode & 0o030) === 0o030;
   return (folder.mode & 0o003) === 0o003;
 }
+
+/**
+ * Who a file or folder made in the data folder belongs to: its folder's owner, except where that is root —
+ * inside the data folder (not AppData itself) it is the apps' user, so that an app given the folder can
+ * write there. A folder made in Files at the top of /DATA was root's, and qBittorrent could not save into
+ * it (2026-12-06).
+ */
+export function ownerForNew(path: string, parent: Who, dataRoot: string, apps: Who): Who {
+  if (parent.uid !== 0) return parent;
+  const root = dataRoot.replace(/\/+$/, "") || "/";
+  if (root === "/" || !inside(path, root)) return parent;
+  const appData = root + "/AppData";
+  if (atOrInside(path, appData) && dirnameOf(path) === appData) return parent;
+  if (path.split("/").includes(".hata-trash")) return parent;
+  return apps;
+}
+
+const dirnameOf = (path: string): string => path.slice(0, path.lastIndexOf("/")) || "/";
+
+/** The first-level entries of the data folder that are never given away at once: AppData, trash, lost+found */
+export const KEPT_AT_TOP = ["AppData", ".hata-trash", "lost+found"];

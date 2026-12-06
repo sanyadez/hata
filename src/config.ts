@@ -136,6 +136,10 @@ export interface Settings {
   appearance: Appearance;
   /** The walk through a new server is still ahead: set when the first administrator is created */
   welcome: boolean;
+  /** What of root's lay in the data folder was given once to the apps' user (PUID:PGID): see `giveDataFolder` */
+  ownersGiven: boolean;
+  /** App → folders whose owner the person chose to leave as it is: Hata does not give them to the app's user */
+  ownersLeft: Record<string, string[]>;
   /**
    * Which releases of Hata itself are offered: `stable` only, or `beta` — pre-releases too; `auto` installs
    * the one offered by itself every day at `time` (local, HH:MM), off unless the administrator turns it on
@@ -283,6 +287,8 @@ const DEFAULTS: Settings = {
   dashboard: cleanLayout(null),
   appearance: DEFAULT_APPEARANCE,
   welcome: false,
+  ownersGiven: false,
+  ownersLeft: {},
   update: { channel: "stable", auto: false, time: "05:00" },
   trash: { days: 30 },
   modules: null,
@@ -359,6 +365,8 @@ export const settings: Settings = {
   https: { ...DEFAULTS.https, ...(isPlainObject(saved.https) ? saved.https : {}) },
   local: { ...DEFAULTS.local, ...(isPlainObject(saved.local) ? saved.local : {}) },
   welcome: saved.welcome === true,
+  ownersGiven: saved.ownersGiven === true,
+  ownersLeft: isPlainObject(saved.ownersLeft) ? Object.fromEntries(Object.entries(saved.ownersLeft).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, (v as unknown[]).filter((p): p is string => typeof p === "string" && p.startsWith("/")).slice(0, 50)])) : {},
   update: {
     channel: isPlainObject(saved.update) && saved.update.channel === "beta" ? "beta" : "stable",
     auto: isPlainObject(saved.update) && saved.update.auto === true,

@@ -15,11 +15,11 @@ import { rm } from "node:fs/promises";
 import { progressTracker, type JobProgress } from "./jobprogress";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
-import { APP_NAME_RE, appMeta, applyForm, appStatus, stepDone, localize, bindSources, buildForm, dumpCompose, normalize, parseCompose, parseEnv, publishedPorts, resolvePorts, type AppForm, type AppMeta, type Compose } from "./appform";
+import { APP_NAME_RE, interpolate, appMeta, applyForm, appStatus, stepDone, localize, bindSources, buildForm, dumpCompose, normalize, parseCompose, parseEnv, publishedPorts, resolvePorts, type AppForm, type AppMeta, type Compose } from "./appform";
 import { applyEdit, blankCompose, readEdit, type AppEdit } from "./appedit";
 import { bus } from "./bus";
 import { IMAGE_MIME, imageType } from "./wallpapers";
-import { DATA_DIR, SECRETS_DIR, settings, timezone } from "./config";
+import { DATA_DIR, saveSettings, SECRETS_DIR, settings, timezone } from "./config";
 import { canWrite, mayGive, writerOf, writtenFolders, type Who } from "./appowners";
 import { record } from "./activity";
 import { compose as runCompose, composeCmd, containerStats, imageUser, inspectContainer, listContainers, PROJECT_LABEL, SERVICE_LABEL, type ContainerInspect, type ContainerStats, type ContainerSummary } from "./docker";
@@ -759,10 +759,11 @@ async function fitFolders(name: string, log: Log): Promise<void> {
   const copy = structuredClone(view);
   normalize(copy, settings.dataRoot, name);
   const env = appEnv(name);
-  const places = { dataRoot: settings.dataRoot, app: name, mounts: mountPoints(), own: [DATA_DIR, SECRETS_DIR, settings.backup?.dir].filter((d): d is string => !!d) };
+  const places = { dataRoot: settings.dataRoot, app: name, mounts: mountPoints(), own: [DATA_DIR, SECRETS_DIR, settings.backup.dir || join(settings.dataRoot, "Backups")] };
   const done = new Set<string>();
   for (const [service, def] of Object.entries(copy.services) as [string, Compose][]) {
-    const folders = writtenFolders(def).filter((f) => !done.has(f) && mayGive(f, places));
+    const left = settings.ownersLeft[name] ?? [];
+    const folders = writtenFolders(def).filter((f) => !done.has(f) && !left.includes(f) && mayGive(f, places));
     if (!folders.length) continue;
     let who = writerOf(def, env);
     if (who === "image") who = typeof def.image === "string" ? await imageUser(def.image, def.user == null ? "" : String(def.user)).catch(() => null) : null;
@@ -786,6 +787,67 @@ async function fitFolders(name: string, log: Log): Promise<void> {
       else log(`${folder} could not be given to ${who.uid}:${who.gid}: ${said.split("\n")[0] ?? ""}`);
     }
   }
+}
+
+export interface FolderFit {
+  path: string;
+  exists: boolean;
+  owner: { uid: number; gid: number } | null;
+  /** The user the service writes as; null — root, or not known (the image not here yet) */
+  writer: { uid: number; gid: number } | null;
+  writable: boolean;
+  /** Whether Hata may give this folder to that user (inside the data folder or a disk, not their tops) */
+  mayGive: boolean;
+  /** The person chose before to leave its owner as it is */
+  left: boolean;
+}
+
+/**
+ * For the settings form: can the service write into a folder it is given? Its user is told by its
+ * variables (PUID / PGID) or `user:`, else by its image when the image is here.
+ */
+export async function folderFit(input: Record<string, unknown>): Promise<FolderFit> {
+  const app = typeof input.app === "string" && APP_NAME_RE.test(input.app) && existsSync(appDir(input.app)) ? input.app : "";
+  const env = { PUID: String(settings.puid), PGID: String(settings.pgid), ...(app ? appEnv(app) : {}), APP_DATA: app ? join(settings.dataRoot, "AppData", app) : "" };
+  const raw = typeof input.path === "string" ? input.path : "";
+  const path = interpolate(raw, env).replace(/\/+$/, "") || "/";
+  const service = isPlainObjectLike(input.service) ? input.service : {};
+  const envs = Array.isArray(service.envs) ? service.envs : [];
+  const def: Compose = {
+    environment: Object.fromEntries(envs.filter((e: any) => e && typeof e.name === "string").map((e: any) => [e.name, String(e.value ?? "")])),
+    ...(typeof service.user === "string" && service.user ? { user: service.user } : {}),
+  };
+  let who = writerOf(def, env);
+  if (who === "image") who = typeof service.image === "string" && service.image ? await imageUser(service.image, "").catch(() => null) : null;
+  const places = { dataRoot: settings.dataRoot, app: app || "-", mounts: mountPoints(), own: [DATA_DIR, SECRETS_DIR, settings.backup.dir || join(settings.dataRoot, "Backups")] };
+  let st: ReturnType<typeof statSync> | null = null;
+  try {
+    st = path.startsWith("/") ? statSync(path) : null;
+  } catch {}
+  const owner = st ? { uid: st.uid, gid: st.gid } : null;
+  return {
+    path,
+    exists: !!st?.isDirectory(),
+    owner,
+    writer: who,
+    writable: !st || !who || canWrite({ uid: st.uid, gid: st.gid, mode: st.mode }, who),
+    mayGive: path.startsWith("/") && mayGive(path, places) && (!st || st.uid === 0),
+    left: !!app && (settings.ownersLeft[app] ?? []).includes(path),
+  };
+}
+
+const isPlainObjectLike = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** What the person chose in the form for folders the app could not write to: given to it, or left as they are */
+export function keepOwnersChoice(name: string, input: unknown): void {
+  if (!isPlainObjectLike(input) || !Array.isArray(input.leave)) return;
+  const leave = input.leave.filter((p): p is string => typeof p === "string" && p.startsWith("/")).slice(0, 50);
+  const give = Array.isArray(input.give) ? input.give.filter((p): p is string => typeof p === "string") : [];
+  const kept = (settings.ownersLeft[name] ?? []).filter((p) => !give.includes(p) && !leave.includes(p));
+  const next = [...kept, ...leave];
+  if (next.length) settings.ownersLeft[name] = next;
+  else delete settings.ownersLeft[name];
+  saveSettings();
 }
 
 async function assertPortsFree(compose: Compose): Promise<void> {

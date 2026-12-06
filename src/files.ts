@@ -19,6 +19,7 @@ import { chmodSync, chownSync, existsSync, readdirSync, lchownSync, lstatSync, m
 import { lstat, open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { record } from "./activity";
+import { ownerForNew } from "./appowners";
 import { AppError, startJob, stoppable, type Job } from "./apps";
 import { DATA_DIR, saveSettings, SECRETS_DIR, settings, trashDays, type Favorite } from "./config";
 import { COMPILED } from "./version";
@@ -224,12 +225,16 @@ function mustBeDir(abs: string): void {
   if (!st.isDirectory()) throw new AppError("files.notDir");
 }
 
-/** What is created here belongs to whoever owns the folder it is created in */
+/**
+ * What is created here belongs to whoever owns the folder it is created in — except a folder of root's
+ * inside the data folder: there it is the apps' user's, or an app given that folder could not write to it
+ */
 function inheritOwner(path: string): void {
   if (process.getuid?.() !== 0) return;
   try {
     const parent = statSync(dirname(path));
-    lchownSync(path, parent.uid, parent.gid);
+    const who = ownerForNew(path, { uid: parent.uid, gid: parent.gid }, settings.dataRoot, { uid: settings.puid, gid: settings.pgid });
+    lchownSync(path, who.uid, who.gid);
   } catch {}
 }
 
@@ -491,6 +496,101 @@ export async function sizeOf(path: unknown): Promise<{ size: number }> {
   const kb = Number(/^(\d+)\s/.exec(said)?.[1]);
   if (!Number.isFinite(kb)) throw new AppError("files.sizeTooLong", 504);
   return { size: kb * 1024 };
+}
+
+/** A user or group of the system, as the rights' window lists them */
+export interface Account {
+  id: number;
+  name: string;
+}
+
+/** Accounts of /etc/passwd or /etc/group a person would pick: root and the ones of people (1000 and on), not the services' */
+function accounts(file: string): Account[] {
+  try {
+    return readFileSync(file, "utf8")
+      .split("\n")
+      .map((line) => line.split(":"))
+      .filter((f) => f.length > 3 && /^\d+$/.test(f[2]!))
+      .map((f) => ({ id: Number(f[2]), name: f[0]! }))
+      .filter((a) => a.id === 0 || (a.id >= 1000 && a.id < 65534));
+  } catch {
+    return [];
+  }
+}
+
+export interface FileAccess {
+  path: string;
+  dir: boolean;
+  uid: number;
+  gid: number;
+  /** Permission bits: 0o755 and the like */
+  mode: number;
+  user: string;
+  group: string;
+  /** The user and group apps run as (PUID:PGID) */
+  apps: { uid: number; gid: number };
+  users: Account[];
+  groups: Account[];
+}
+
+/** Who owns a file or folder and what its permission bits are, for the rights' window */
+export function fileAccessOf(path: unknown): FileAccess {
+  const abs = locate(path);
+  const st = lstatOrNull(abs);
+  if (!st) throw new AppError("files.notFound", 404);
+  const users = accounts("/etc/passwd");
+  const groups = accounts("/etc/group");
+  return {
+    path: abs,
+    dir: st.isDirectory(),
+    uid: st.uid,
+    gid: st.gid,
+    mode: st.mode & 0o7777,
+    user: users.find((u) => u.id === st.uid)?.name ?? "",
+    group: groups.find((g) => g.id === st.gid)?.name ?? "",
+    apps: { uid: settings.puid, gid: settings.pgid },
+    users,
+    groups,
+  };
+}
+
+const ID_MAX = 4_294_967_294;
+const asId = (value: unknown): number | null => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= ID_MAX ? value : null);
+
+/**
+ * Changes who owns a file or folder and its permission bits; with `inner`, everything in a folder too
+ * (folders keep the right to be entered where they may be read). Not the system's places, not Hata's own.
+ */
+export async function setFileAccess(input: Record<string, unknown>, user: string): Promise<FileAccess> {
+  const abs = locate(input.path);
+  const st = lstatOrNull(abs);
+  if (!st) throw new AppError("files.notFound", 404);
+  if (st.isSymbolicLink()) throw new AppError("files.accessLink", 400);
+  mustBeMovable(abs);
+  if (process.getuid?.() !== 0) throw new AppError("files.accessRoot", 403);
+  const uid = asId(input.uid);
+  const gid = asId(input.gid);
+  const mode = typeof input.mode === "number" && Number.isInteger(input.mode) && input.mode >= 0 && input.mode <= 0o777 ? input.mode : null;
+  if (uid === null || gid === null || mode === null) throw new AppError("files.accessBad", 400);
+  const inner = input.inner === true && st.isDirectory();
+  const run = async (cmd: string[]) => {
+    const proc = Bun.spawn(cmd, { stdout: "ignore", stderr: "pipe" });
+    const said = (await new Response(proc.stderr).text()).trim();
+    if ((await proc.exited) !== 0) throw new AppError("files.accessFailed", 500, { message: said.split("\n")[0] ?? "" });
+  };
+  await run(["chown", ...(inner ? ["-R"] : []), "-h", `${uid}:${gid}`, "--", abs]);
+  const octal = mode.toString(8).padStart(3, "0");
+  if (inner) {
+    // folders get the bits with the right to be entered wherever they may be read; files the same without
+    // the right to be run, unless one already has it (a script stays a script)
+    const dirMode = mode | ((mode & 0o444) >> 2);
+    const fileMode = mode & 0o666;
+    await run(["find", abs, "-type", "d", "-exec", "chmod", dirMode.toString(8), "{}", "+"]);
+    await run(["find", abs, "-type", "f", "!", "-perm", "/111", "-exec", "chmod", fileMode.toString(8), "{}", "+"]);
+    await run(["find", abs, "-type", "f", "-perm", "/111", "-exec", "chmod", (fileMode | ((fileMode & 0o444) >> 2)).toString(8), "{}", "+"]);
+  } else await run(["chmod", octal, "--", abs]);
+  record("files.access", { user, detail: `${abs} → ${uid}:${gid} ${octal}${inner ? " (all inside)" : ""}` });
+  return fileAccessOf(abs);
 }
 
 export function makeFolder(dir: unknown, name: unknown): string {

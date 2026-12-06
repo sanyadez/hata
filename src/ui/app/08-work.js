@@ -14,7 +14,7 @@ function choice(value, options, label) {
 }
 
 /** A list of the form: rows of inputs, each with a button to take it out, and a button to add one */
-function rowList(title, hint, items, cells) {
+function rowList(title, hint, items, cells, { under = null } = {}) {
   const rows = [];
   const box = h("div", { class: "stack-s" });
   const add = (item, focus) => {
@@ -49,6 +49,11 @@ function rowList(title, hint, items, cells) {
           : input,
       );
       row.el = uiAffix(...[...cellsOf, remove]);
+      // something said under a row about what it holds (a folder its app cannot write to)
+      if (under) {
+        row.under = under(inputs);
+        row.el = h("div", { class: "stack-s" }, row.el, row.under.el);
+      }
       row.value = () => ({ ...(item.from === undefined ? {} : { from: item.from }), ...Object.fromEntries(cells.map((c, i) => [c.key, inputs[i].value])) });
       // a row added and left empty was not meant
       row.empty = () => item.from === undefined && inputs.every((input) => input.tagName === "SELECT" || input.value.trim() === "");
@@ -62,12 +67,51 @@ function rowList(title, hint, items, cells) {
   return {
     el: uiFormRow(title, [box, h("div", null, button(t("edit.add"), { class: "small", onclick: () => add(blank, true) }, "plus"))], hint, { group: true }),
     value: () => rows.filter((row) => !row.empty?.()).map((row) => row.value()),
+    /** What the rows still in the list say of themselves (see `under`) */
+    notes: () => rows.filter((row) => row.under && rows.includes(row)).map((row) => row.under.choice()).filter(Boolean),
   };
+}
+
+/**
+ * Under a folder of an app: when the user the service writes as cannot write there, it says so and asks
+ * whether Hata should give the folder to that user (ticked; unticked is remembered and left alone). A
+ * folder that may not be given (the whole data folder, a disk's top) leads to Files, where rights are changed.
+ */
+function folderNote(app, hostInput, service) {
+  const box = h("div");
+  let shown = null;
+  let tick = null;
+  const check = async () => {
+    const path = hostInput.value.trim();
+    shown = null;
+    tick = null;
+    if (!path || !/^[/$]/.test(path)) return put(box);
+    let r;
+    try {
+      r = await api("POST", "/api/folder-fit", { app, path, service: service() });
+    } catch {
+      return put(box);
+    }
+    if (hostInput.value.trim() !== path) return;
+    if (!r.exists || r.writable || !r.writer) return put(box);
+    shown = r;
+    const who = `${r.writer.uid}:${r.writer.gid}`;
+    const owner = r.owner ? `${r.owner.uid}:${r.owner.gid}` : "?";
+    if (r.mayGive) {
+      tick = h("input", { type: "checkbox", checked: !r.left });
+      put(box, uiNotice({ tone: "warn", text: t("edit.owner.cannot", { who, owner }), foot: uiCheck(t("edit.owner.give", { who }), tick, t("edit.owner.giveHint")) }));
+    } else {
+      put(box, uiNotice({ tone: "warn", text: t("edit.owner.cannotHere", { who, owner }), action: h("a", { class: "btn small", href: `#/files${r.path}` }, icon("folder"), t("edit.owner.inFiles")) }));
+    }
+  };
+  hostInput.addEventListener("change", () => void check());
+  setTimeout(() => void check());
+  return { el: box, choice: () => (shown && tick ? { path: shown.path, give: tick.checked } : null) };
 }
 
 const CAPABILITIES = "AUDIT_CONTROL AUDIT_WRITE BLOCK_SUSPEND CHOWN DAC_OVERRIDE DAC_READ_SEARCH FOWNER FSETID IPC_LOCK IPC_OWNER KILL LEASE LINUX_IMMUTABLE MAC_ADMIN MAC_OVERRIDE MKNOD NET_ADMIN NET_BIND_SERVICE NET_BROADCAST NET_RAW SETFCAP SETGID SETPCAP SETUID SYSLOG SYS_ADMIN SYS_BOOT SYS_CHROOT SYS_MODULE SYS_NICE SYS_PACCT SYS_PTRACE SYS_RAWIO SYS_RESOURCE SYS_TIME SYS_TTY_CONFIG WAKE_ALARM".split(" ");
 
-function serviceForm(service, memoryTotal) {
+function serviceForm(service, memoryTotal, app = "") {
   const text = (value, attrs = {}) => h("input", { value, spellcheck: false, autocapitalize: "none", autocomplete: "off", class: "mono", ...attrs });
   const image = text(service.image, { placeholder: "nginx:alpine" });
   const network = choice(service.network, [["", t("edit.networkOwn")], ["bridge", "bridge"], ["host", "host"], ["none", "none"]], t("edit.network"));
@@ -80,7 +124,9 @@ function serviceForm(service, memoryTotal) {
     { key: "host", label: t("edit.host") },
     { key: "container", label: t("edit.container") },
   ];
-  const volumes = rowList(t("edit.volumes"), t("edit.volumesHint"), service.volumes, [{ ...pair[0], pick: true }, pair[1]]);
+  // asked when a folder is checked: by then the rows below are there
+  const writer = () => ({ envs: envs.value(), image: image.value });
+  const volumes = rowList(t("edit.volumes"), t("edit.volumesHint"), service.volumes, [{ ...pair[0], pick: true }, pair[1]], { under: (inputs) => folderNote(app, inputs[0], writer) });
   const envs = rowList(t("edit.envs"), "", service.envs, [
     { key: "name", label: t("edit.key") },
     { key: "value", label: t("edit.value") },
@@ -130,6 +176,7 @@ function serviceForm(service, memoryTotal) {
       capAdd: caps.value.split(/[\s,]+/).filter(Boolean),
       hostname: hostname.value,
     }),
+    owners: () => volumes.notes(),
   };
 }
 
@@ -228,7 +275,7 @@ function appSettingsForm(model, memoryTotal, app, installed) {
   host.addEventListener("input", sayDomain);
   sayDomain();
   // the services are tabs: one is added by name, the one shown can be taken out
-  const services = model.services.map((service) => ({ name: service.name, form: serviceForm(service, memoryTotal) }));
+  const services = model.services.map((service) => ({ name: service.name, form: serviceForm(service, memoryTotal, app ?? "") }));
   let shown = 0;
   const tabs = h("div");
   const body = h("div", null, services.map((service) => service.form.el));
@@ -249,7 +296,7 @@ function appSettingsForm(model, memoryTotal, app, installed) {
   const addService = () =>
     nameDialog(t("edit.addService"), "", t("edit.add"), (name) => {
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name) || services.some((service) => service.name === name)) throw new ApiError(400, "edit.badService");
-      const service = { name, form: serviceForm(blankService(name), memoryTotal) };
+      const service = { name, form: serviceForm(blankService(name), memoryTotal, app ?? "") };
       services.push(service);
       body.append(service.form.el);
       shown = services.length - 1;
@@ -280,8 +327,14 @@ function appSettingsForm(model, memoryTotal, app, installed) {
       body,
     ),
     pickedIcon: () => iconField_.picked,
-    value: () => ({ title: title.value, icon: iconUrl.value, web: { scheme: scheme.value, host: host.value, port: port.value, path: path.value, domain: domain.value.trim().toLowerCase() === usual ? "" : domain.value.trim() }, services: services.map((service) => ({ name: service.name, ...service.form.value() })) }),
+    value: () => ({ title: title.value, icon: iconUrl.value, web: { scheme: scheme.value, host: host.value, port: port.value, path: path.value, domain: domain.value.trim().toLowerCase() === usual ? "" : domain.value.trim() }, services: services.map((service) => ({ name: service.name, ...service.form.value() })), owners: ownersOf(services) }),
   };
+}
+
+/** The person's word on folders the app cannot write to: given to its user, or left as they are */
+function ownersOf(services) {
+  const notes = services.flatMap((service) => service.form.owners());
+  return { give: notes.filter((n) => n.give).map((n) => n.path), leave: notes.filter((n) => !n.give).map((n) => n.path) };
 }
 
 async function appSettingsTab(app, box) {
