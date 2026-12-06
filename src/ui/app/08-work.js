@@ -24,7 +24,15 @@ function rowList(title, hint, items, cells) {
       row.el = uiAffix(...[uiReadOnly(item.raw, t("edit.rawHint")), remove]);
       row.value = () => item;
     } else {
-      const inputs = cells.map((c) => (c.options ? choice(item[c.key], c.options, c.label) : h("input", { value: item[c.key] ?? "", placeholder: c.label, "aria-label": c.label, class: "mono " + (c.class ?? ""), spellcheck: false, autocapitalize: "none", autocomplete: "off" })));
+      // a value of several lines (a script given to `sh -c`) goes into a box that keeps them: an input drops line breaks
+      const field = (c, value) => {
+        const attrs = { placeholder: c.label, "aria-label": c.label, class: "mono " + (c.class ?? ""), spellcheck: false, autocapitalize: "none", autocomplete: "off" };
+        if (!value.includes("\n")) return h("input", { ...attrs, value });
+        const box = h("textarea", { ...attrs, rows: Math.min(12, value.split("\n").length) });
+        box.value = value;
+        return box;
+      };
+      const inputs = cells.map((c) => (c.options ? choice(item[c.key], c.options, c.label) : field(c, String(item[c.key] ?? ""))));
       // a folder of the server can be chosen instead of typed: the disks are offered there too
       const cellsOf = inputs.map((input, i) =>
         cells[i].pick
@@ -37,7 +45,7 @@ function rowList(title, hint, items, cells) {
                 "aria-label": t("edit.pickFolder"),
                 onclick: () => folderPicker({ title: t("edit.pickFolder"), start: input.value.startsWith("/") ? input.value : "", confirmLabel: t("edit.pickHere"), action: (path) => void (input.value = path) }),
               }, icon("folder")),
-            ], { tight: true })
+            ])
           : input,
       );
       row.el = uiAffix(...[...cellsOf, remove]);
