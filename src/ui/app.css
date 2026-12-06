@@ -1031,13 +1031,13 @@ button.ui-dmap-piece:active { background: var(--border); }
 .ui-table th { height: 36px; padding: 0 12px; text-align: left; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); border-bottom: 1px solid var(--border); white-space: nowrap; }
 .ui-table th:first-child, .ui-table td:first-child { padding-left: var(--pad); }
 .ui-table th:last-child, .ui-table td:last-child { padding-right: var(--pad); }
-.ui-table td { padding: 0 12px; border-bottom: 1px solid var(--border); font-size: 14px; max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-table td { height: 48px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 14px; max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-table tr:last-child td { border-bottom: 0; }
 .ui-table :is(th, td).num { text-align: right; font-variant-numeric: tabular-nums; }
 .ui-table tr.ui-goes { cursor: pointer; }
 .ui-table tr.ui-goes:active td { background: var(--border); }
 @media (hover: hover) { .ui-table tr.ui-goes:hover td { background: var(--surface-2); } }
-.ui-table tr.ui-tr-group td { height: 36px; background: var(--surface-2); font-size: 12px; font-weight: 600; color: var(--muted); }
+.ui-table tr.ui-tr-group td { height: 36px; padding-block: 0; background: var(--surface-2); font-size: 12px; font-weight: 600; color: var(--muted); }
 .ui-th-sort { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; }
 .ui-th-sort .ui-ico { width: 12px; height: 12px; }
 @media (hover: hover) { .ui-th-sort:hover { color: var(--text); } }
@@ -1181,7 +1181,7 @@ button.ui-dmap-piece:active { background: var(--border); }
 .ui-cell > input[type=checkbox] { flex: none; margin: 0; }
 .ui-cell-text { min-width: 0; display: grid; gap: 2px; }
 .ui-cell-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ui-cell-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-cell-sub { font-size: 12px; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .ui-table td:has(> .ui-cell > .ui-lead) .ui-td-sub { margin-left: 44px; }
 .ui-select-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px var(--pad); background: var(--accent-soft); border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 600; }
 .ui-select-bar > span { margin-right: auto; }
