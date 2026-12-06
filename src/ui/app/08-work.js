@@ -502,13 +502,13 @@ function jobLogin(e) {
   if (e.status !== "done" || e.kind !== "install" || !isAdmin()) return null;
   const o = state.overview;
   const there = o?.machineApps?.find((a) => a.key === e.app);
-  if (there) return there.login ? { login: there.login, ask: loginAsker(there.name, there.machine.id) } : null;
+  if (there) return there.login ? { login: there.login, ask: loginAsker(there.name, there.machine.id, true) } : null;
   const here = o?.apps?.find((a) => a.name === e.app);
   if (!here?.login) return null;
   if (!jobLogins.has(e.id)) {
     jobLogins.set(e.id, null);
     api("GET", `/api/apps/${here.name}?lang=${state.lang}`).then(({ login }) => {
-      jobLogins.set(e.id, login && { login, ask: loginAsker(here.name) });
+      jobLogins.set(e.id, login && { login, ask: loginAsker(here.name, undefined, true) });
       paintJobs();
     }).catch(() => {});
   }

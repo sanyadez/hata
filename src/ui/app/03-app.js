@@ -264,7 +264,7 @@ async function appNotesDialog(name, title) {
 }
 
 /** Where "Show" asks for the values of an app's login: this server's or a machine's */
-const loginAsker = (name, machine) => Object.assign(() => api("POST", machine ? `/api/machines/${machine}/apps/${name}/login` : `/api/apps/${name}/login`), { key: `${name}@${machine ?? ""}` });
+const loginAsker = (name, machine, wait = false) => Object.assign(() => api("POST", (machine ? `/api/machines/${machine}/apps/${name}/login` : `/api/apps/${name}/login`) + (wait ? "?wait=1" : "")), { key: `${name}@${machine ?? ""}` });
 
 /** What "Show" gave, for a while: the page is redrawn by every event, and asking made one. It is not kept any longer than this */
 const loginSeen = new Map();

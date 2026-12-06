@@ -438,15 +438,38 @@ export function knownLogin(meta: HataMeta | null, store: string, name: string): 
 
 export const loginOf = (name: string): Login | null => knownLogin(hataMetaOf(name), readHataFile(name)?.store ?? "", name);
 
+/** How long a password is waited for in the log of an app that has just started */
+export const LOG_LOGIN_WAIT_MS = 20_000;
+const JUST_STARTED_MS = 2 * 60_000;
+
+/** Whether a container of the app started a moment ago: then its password may not be in its log yet */
+async function startedLately(name: string): Promise<boolean> {
+  const ours = (await listContainers().catch(() => [])).filter((c) => c.Labels?.[PROJECT_LABEL] === name && c.State === "running");
+  for (const c of ours) {
+    const started = Date.parse((await inspectContainer(c.Id).catch(() => null))?.State.StartedAt ?? "");
+    if (Date.now() - started < JUST_STARTED_MS) return true;
+  }
+  return false;
+}
+
 /** The values behind "Show": from the app's `.env`, or the password from its log. Each asking is written down */
-export async function revealLogin(name: string, user: string): Promise<LoginValues> {
+export async function revealLogin(name: string, user: string, wait = false): Promise<LoginValues> {
   assertInstalled(name);
   const login = loginOf(name);
   if (!login) throw new AppError("app.noLogin", 404);
   let values: LoginValues;
   if (login.kind === "log") {
-    const proc = Bun.spawn({ cmd: composeCmd(name, appDir(name), ["logs", "--no-color", "--tail", "5000"]), stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-    values = { ...(login.user ? { user: login.user } : {}), ...foundInLog(await new Response(proc.stdout).text(), login.find) };
+    // An app writes its password once it is up, seconds after `up` ended: asked then, it is waited for
+    const until = Date.now() + LOG_LOGIN_WAIT_MS;
+    let found: LoginValues = {};
+    for (let first = true; ; first = false) {
+      const proc = Bun.spawn({ cmd: composeCmd(name, appDir(name), ["logs", "--no-color", "--tail", "5000"]), stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      found = foundInLog(await new Response(proc.stdout).text(), login.find);
+      if (found.password || Date.now() > until) break;
+      if (first && !wait && !(await startedLately(name))) break;
+      await Bun.sleep(1500);
+    }
+    values = { ...(login.user ? { user: login.user } : {}), ...found };
   } else values = loginValues(login, hataMetaOf(name)!.settings, appEnv(name));
   record("app.loginShown", { app: name, user });
   return values;

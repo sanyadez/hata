@@ -9,7 +9,7 @@
  * the activity log names the app and the machine.
  */
 import { appMeta, applyForm, appStatus, dumpCompose, stepDone, normalize, parseCompose, parseEnv, publishedPorts, resolvePorts, type Compose } from "./appform";
-import { AppError, assertName, envText, knownLogin, foldersOfFiles, hataAnswers, hataFileText, hataMetaIn, homeAddress, listJobs, ownVars, startJob, storeAppDetail, storeCompose, viewOfFiles, type AppFiles, type Job, type JobKind, type Log } from "./apps";
+import { AppError, assertName, envText, knownLogin, LOG_LOGIN_WAIT_MS, foldersOfFiles, hataAnswers, hataFileText, hataMetaIn, homeAddress, listJobs, ownVars, startJob, storeAppDetail, storeCompose, viewOfFiles, type AppFiles, type Job, type JobKind, type Log } from "./apps";
 import { filled, foundInLog, loginValues, loginView, webPortOf, type HataMeta, type IndexApp, type Login, type LoginValues, type LoginView } from "./hataapp";
 import type { MachineContainer } from "./client";
 import type { JobProgress } from "./jobprogress";
@@ -393,17 +393,25 @@ export async function removeMachineApp(id: string, name: string, withData: boole
 }
 
 /** The values behind "Show" on a machine's app: from its `.env`, or the password from its log. Each asking is written down */
-export async function revealMachineLogin(id: string, name: string, user: string): Promise<LoginValues> {
+export async function revealMachineLogin(id: string, name: string, user: string, wait = false): Promise<LoginValues> {
   assertName(name);
   const files = await filesOfApp(id, name);
   const login = loginOfFiles(files);
   if (!login) throw new AppError("app.noLogin", 404);
   let values: LoginValues;
   if (login.kind === "log") {
-    const channel = open(id, "apps.logs", { name, tail: 5000, follow: false });
-    const out = await new Response(channel.readable()).text();
-    await channel.result.catch(asApp);
-    values = { ...(login.user ? { user: login.user } : {}), ...foundInLog(out, login.find) };
+    // Asked right after an install, the app may not have written its password yet: it does once it is up
+    const until = Date.now() + LOG_LOGIN_WAIT_MS;
+    let found: LoginValues = {};
+    for (;;) {
+      const channel = open(id, "apps.logs", { name, tail: 5000, follow: false });
+      const out = await new Response(channel.readable()).text();
+      await channel.result.catch(asApp);
+      found = foundInLog(out, login.find);
+      if (found.password || !wait || Date.now() > until) break;
+      await Bun.sleep(1500);
+    }
+    values = { ...(login.user ? { user: login.user } : {}), ...found };
   } else values = loginValues(login, hataMetaIn(files.hata)!.meta.settings, parseEnv(files.env));
   record("app.loginShown", { app: name, machine: machine(id)?.name, user });
   return values;
