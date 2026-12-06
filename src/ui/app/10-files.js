@@ -1129,6 +1129,7 @@ function folderMenu(at) {
     listing.entries.length > 0 && item(t("files.selectAll"), "check", () => ((filesUi.selected = new Set(listing.entries.map((entry) => entry.name))), renderFilesBody())),
     listing.entries.length > 0 && item(t("files.downloadZip"), "download", () => downloadEntries(listing.entries.filter((entry) => entry.type !== "other"))),
     item(t("files.size"), "disk", () => sizeDialog(path, path.split("/").pop() || "/")),
+    !listing.machine && isAdmin() && item(t("files.access"), "key", () => accessDialog(path, path.split("/").pop() || "/")),
     item(t("files.copyPath"), "link", () => copyText(path)),
     !listing.machine && item(t(isFavorite(path) ? "files.unfavorite" : "files.favorite"), "star", () => favorite(path, !isFavorite(path))),
     !listing.machine && isAdmin() && item(t(listing.pinned.includes(path) ? "files.unpin" : "files.pin"), "home", () => pinFolder(path, !listing.pinned.includes(path))),
@@ -1166,6 +1167,7 @@ function entryMenu(entry, at) {
     entry.type === "dir" && machineLet(filesMachine()) && item(t("machines.people.shareHere"), "share", () => machineShareDialog(machineLet(filesMachine()), path)),
     entry.type !== "other" && !filesMachine() && mayLink() && item(t("links.menu"), "link", () => shareLinkDialog(path, entry.name, entry.type === "dir")),
     entry.type === "dir" && item(t("files.size"), "disk", () => sizeDialog(path, entry.name)),
+    entry.type !== "other" && !filesMachine() && isAdmin() && item(t("files.access"), "key", () => accessDialog(path, entry.name)),
     !state.files.readOnly && item(t("files.rename"), "edit", () => renameDialog(entry)),
     !state.files.readOnly && item(t("files.move"), "arrow", () => transferDialog([entry], false)),
     item(t("files.copy"), "copy", () => transferDialog([entry], true)),
@@ -1184,6 +1186,82 @@ function sizeDialog(path, name) {
   asked.then(
     (r) => put(body, h("p", null, t(r.truncated ? "files.sizeOver" : "files.sizeIs", { size: bytes(r.size) })), h("p", { class: "muted small mono wrap" }, path)),
     (e) => put(body, h("p", { class: "error", role: "alert" }, errorText(e))),
+  );
+}
+
+/**
+ * Who owns a file or folder and who may read, write and enter it: the owner and group by name, the nine
+ * ticks, "everything inside too" for a folder, and one press that gives it to the user apps run as.
+ */
+async function accessDialog(path, name) {
+  let a;
+  try {
+    a = await api("GET", `/api/files/access?path=${encodeURIComponent(path)}`);
+  } catch (e) {
+    return toast(errorText(e), "error");
+  }
+  const named = (list, id) => {
+    const all = list.some((x) => x.id === id) ? list : [...list, { id, name: "" }];
+    return all.map((x) => [String(x.id), x.name ? `${x.name} (${x.id})` : String(x.id)]);
+  };
+  const owner = choice(String(a.uid), named(a.users, a.uid), t("files.access.owner"));
+  const group = choice(String(a.gid), named(a.groups, a.gid), t("files.access.group"));
+  const who = [["owner", 6], ["group", 3], ["others", 0]];
+  const what = [["read", 4], ["write", 2], ["enter", 1]];
+  const ticks = {};
+  const octal = h("span", { class: "mono muted" });
+  const sayOctal = () => (octal.textContent = mode().toString(8).padStart(3, "0"));
+  const mode = () => who.reduce((sum, [w, shift]) => sum + what.reduce((m, [k, bit]) => m + (ticks[w + k].checked ? bit << shift : 0), 0), 0);
+  const rows = who.map(([w, shift]) =>
+    uiField(
+      t(`files.access.${w}Can`),
+      uiAffix(...what.map(([k, bit]) => {
+        const box = h("input", { type: "checkbox", checked: !!(a.mode & (bit << shift)), onchange: sayOctal });
+        ticks[w + k] = box;
+        return uiCheck(t(`files.access.${k}${a.dir || k !== "enter" ? "" : "File"}`), box);
+      })),
+    ),
+  );
+  sayOctal();
+  const inner = h("input", { type: "checkbox" });
+  const toApps = button(t("files.access.toApps", { who: `${a.apps.uid}:${a.apps.gid}` }), {
+    class: "small",
+    onclick: () => {
+      owner.value = String(a.apps.uid);
+      group.value = String(a.apps.gid);
+      for (const [w] of who.slice(0, 1)) for (const [k] of what) ticks[w + k].checked = true;
+      if (a.dir) inner.checked = true;
+      sayOctal();
+    },
+  }, "key");
+  const error = h("p", { class: "error", role: "alert" });
+  const save = button(t("settings.save"), {
+    class: "primary",
+    onclick: async () => {
+      error.textContent = "";
+      try {
+        await busyWhile(save, () => api("POST", "/api/files/access", { path, uid: Number(owner.value), gid: Number(group.value), mode: mode(), inner: inner.checked }));
+        dialog.close();
+        toast(t("files.access.saved"));
+        void loadFiles();
+      } catch (e) {
+        error.textContent = errorText(e);
+      }
+    },
+  }, "check");
+  let dialog;
+  dialog = openDialog(
+    "confirm",
+    h("h2", { class: "wrap" }, t("files.access.title", { name })),
+    h("p", { class: "muted small mono wrap" }, path),
+    uiFields(uiField(t("files.access.owner"), owner), uiField(t("files.access.group"), group)),
+    ...rows,
+    uiField(t("files.access.bits"), octal),
+    a.dir && uiCheck(t("files.access.inner"), inner, t("files.access.innerHint")),
+    h("p", { class: "muted small" }, t("files.access.appsHint", { who: `${a.apps.uid}:${a.apps.gid}` })),
+    uiLine([toApps]),
+    error,
+    h("footer", null, closeButton(() => dialog, t("common.cancel")), save),
   );
 }
 
