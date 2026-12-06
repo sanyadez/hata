@@ -1174,7 +1174,7 @@ button.ui-dmap-piece:active { background: var(--border); }
 .ui-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--accent-text); text-decoration: none; }
 .ui-link .ui-ico { width: 14px; height: 14px; }
 @media (hover: hover) { .ui-link:hover { text-decoration: underline; } }
-.ui-card:not(.ui-pad) > .ui-empty.small, .ui-card:not(.ui-pad) > :is(#pve-jobs, .ui-rows, #containers) > .ui-empty.small { padding-inline: var(--pad); }
+.ui-card:not(.ui-pad) > .ui-empty.small, .ui-card:not(.ui-pad) > div:not([class]) > .ui-empty.small, .ui-card:not(.ui-pad) > :is(#pve-jobs, .ui-rows, #containers) > .ui-empty.small { padding-inline: var(--pad); }
 .ui-card:not(.ui-pad) > .ui-card-head.ui-pad + p.muted.ui-pad:has(+ :is(.ui-row, .ui-rows, .ui-group, .ui-table-wrap, .ui-empty)) { border-bottom: 1px solid var(--border); }
 .ui-card:not(.ui-pad) > .ui-card-head.ui-pad:has(+ p.muted.ui-pad) { border-bottom: 0; }
 .ui-cell { display: flex; align-items: center; gap: 12px; min-width: 0; }
