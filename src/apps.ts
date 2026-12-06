@@ -19,7 +19,8 @@ import { APP_NAME_RE, appMeta, applyForm, appStatus, stepDone, localize, bindSou
 import { applyEdit, blankCompose, readEdit, type AppEdit } from "./appedit";
 import { bus } from "./bus";
 import { IMAGE_MIME, imageType } from "./wallpapers";
-import { DATA_DIR, settings, timezone } from "./config";
+import { DATA_DIR, SECRETS_DIR, settings, timezone } from "./config";
+import { canWrite, mayGive, writerOf, writtenFolders, type Who } from "./appowners";
 import { record } from "./activity";
 import { compose as runCompose, composeCmd, containerStats, imageUser, inspectContainer, listContainers, PROJECT_LABEL, SERVICE_LABEL, type ContainerInspect, type ContainerStats, type ContainerSummary } from "./docker";
 import { writeTextAtomic } from "./fsutil";
@@ -214,6 +215,7 @@ export function onCompose(before: ComposeHook, after: ComposeHook): void {
 
 export async function dc(name: string, args: string[], log: Log, stop?: AbortSignal): Promise<void> {
   for (const hook of composeHooks) hook.before(name);
+  if (["up", "start", "restart"].includes(args[0]!)) await fitFolders(name, log).catch((e) => log(`The owners of the app's folders were not looked at: ${(e as Error).message}`));
   log(`$ docker compose ${args.join(" ")}`);
   try {
     const { code, output } = await runCompose(name, appDir(name), args, log, stop);
@@ -730,6 +732,58 @@ async function giveToImageUsers(compose: Compose, made: string[], log: Log): Pro
     for (const source of mine) {
       Bun.spawnSync(["chown", "-R", `${who.uid}:${who.gid}`, "--", source]);
       log(`${source} given to ${who.uid}:${who.gid}, the user ${service} runs as`);
+    }
+  }
+}
+
+/** Mount points of /proc/mounts, `\040` and the like read back */
+function mountPoints(): string[] {
+  try {
+    return readFileSync("/proc/mounts", "utf8").split("\n").map((line) => (line.split(" ")[1] ?? "").replace(/\\(\d{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)))).filter((m) => m && m !== "/");
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Before an app starts: each folder a service writes to (a bind that is not read-only) that the user it
+ * runs as cannot write to, and that is root's, is given to that user — the folder and whatever of root's
+ * is inside, never what another user owns. A folder made in Files is root's, and an image that drops to
+ * PUID could not save a thing there (qBittorrent, 2026-12-06). Only folders inside the data folder or a
+ * disk; never Hata's own, AppData itself or another app's folder (`mayGive`). Each change is in the job's log.
+ */
+async function fitFolders(name: string, log: Log): Promise<void> {
+  if (process.getuid?.() !== 0) return;
+  const view = viewOf(name);
+  if (!view?.services) return;
+  const copy = structuredClone(view);
+  normalize(copy, settings.dataRoot, name);
+  const env = appEnv(name);
+  const places = { dataRoot: settings.dataRoot, app: name, mounts: mountPoints(), own: [DATA_DIR, SECRETS_DIR, settings.backup?.dir].filter((d): d is string => !!d) };
+  const done = new Set<string>();
+  for (const [service, def] of Object.entries(copy.services) as [string, Compose][]) {
+    const folders = writtenFolders(def).filter((f) => !done.has(f) && mayGive(f, places));
+    if (!folders.length) continue;
+    let who = writerOf(def, env);
+    if (who === "image") who = typeof def.image === "string" ? await imageUser(def.image, def.user == null ? "" : String(def.user)).catch(() => null) : null;
+    if (!who) continue;
+    for (const folder of folders) {
+      let st;
+      try {
+        st = statSync(folder);
+      } catch {
+        continue;
+      }
+      if (!st.isDirectory() || canWrite({ uid: st.uid, gid: st.gid, mode: st.mode }, who as Who)) continue;
+      done.add(folder);
+      if (st.uid !== 0) {
+        log(`${folder} belongs to ${st.uid}:${st.gid}, and ${service} writes as ${who.uid}:${who.gid}: left as it is`);
+        continue;
+      }
+      const proc = Bun.spawn(["chown", "-R", "--from=0", `${who.uid}:${who.gid}`, "--", folder], { stdout: "ignore", stderr: "pipe" });
+      const said = (await new Response(proc.stderr).text()).trim();
+      if ((await proc.exited) === 0) log(`${folder} given to ${who.uid}:${who.gid}, the user ${service} writes as: it could not write there`);
+      else log(`${folder} could not be given to ${who.uid}:${who.gid}: ${said.split("\n")[0] ?? ""}`);
     }
   }
 }
