@@ -299,6 +299,7 @@
   "error.request.failed": "Щось пішло не так: {message}",
   "error.request.internal": "На сервері щось пішло не так. Подробиці адміністратор знайде в журналі сервера.",
   "error.network": "Сервер недоступний.",
+  "error.page": "Збій на сторінці: {message}. Оновіть її й спробуйте ще раз.",
   "nav.backups": "Копії",
   "activity.bySchedule": "за розкладом",
   "activity.app.backup.done": "Зроблено копію {app}",

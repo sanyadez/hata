@@ -181,7 +181,12 @@ class ApiError extends Error {
 }
 
 function errorText(e) {
-  if (!(e instanceof ApiError)) return t("error.network");
+  if (!(e instanceof ApiError)) {
+    // a request made by `fetch` itself that never got an answer; anything else is a fault of the page, said as it is
+    if (e instanceof TypeError && /fetch|network|load failed/i.test(e.message)) return t("error.network");
+    console.error(e);
+    return t("error.page", { message: String(e?.message ?? e) });
+  }
   const key = "error." + e.code;
   return has(key) ? t(key, e.detail).trim() : e.detail.message || e.code;
 }

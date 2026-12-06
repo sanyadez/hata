@@ -299,6 +299,7 @@
   "error.request.failed": "Something went wrong: {message}",
   "error.request.internal": "Something went wrong on the server. An administrator can find the details in the server log.",
   "error.network": "Cannot reach the server.",
+  "error.page": "Something went wrong on the page: {message}. Reload it and try again.",
   "nav.backups": "Backups",
   "activity.bySchedule": "by schedule",
   "activity.app.backup.done": "{app} backed up",
