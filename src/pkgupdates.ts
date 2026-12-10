@@ -119,11 +119,30 @@ export async function upgradePackages(packages: string[], log: (line: string) =>
   const cmd = upgradeCommand(packages);
   if (!cmd.length) throw new Error("No known package manager was found.");
   log("$ " + shownCommand(packages));
+  for (let attempt = 1; ; attempt++) {
+    const done = await upgradeOnce(cmd, log);
+    if (done.exit === 0) return;
+    // a package spoiled on its way here: apt has thrown it away, and a second download is usually whole
+    if (attempt < 2 && HASH_MISMATCH.test(done.text)) {
+      log("");
+      log("A downloaded package was damaged on its way here (its checksum did not match) — trying once more.");
+      log("$ " + shownCommand(packages));
+      continue;
+    }
+    throw new Error(done.said.slice(-3).join("\n") || `${cmd[0]} exited with ${done.exit}`);
+  }
+}
+
+/** What apt says when a downloaded file is not the one its lists promised (`Hash Sum mismatch`) */
+export const HASH_MISMATCH = /Hash Sum mismatch/i;
+
+/** One run of the package manager: its exit code, its last lines and its whole output */
+async function upgradeOnce(cmd: string[], log: (line: string) => void): Promise<{ exit: number; said: string[]; text: string }> {
   const systemd = Bun.which("systemd-run", { PATH }) && existsSync("/run/systemd/system");
   if (!systemd) {
     const done = await runLogged(cmd, log, 60 * 60_000, ENV);
-    if (done.code !== 0) throw new Error(lastLines(done.err || done.out) || `${cmd[0]} exited with ${done.code}`);
-    return;
+    const text = done.out + "\n" + done.err;
+    return { exit: done.code, said: lastLines(done.err || done.out).split("\n"), text };
   }
   const dir = mkdtempSync(join(tmpdir(), "hata-upgrade-"));
   const out = join(dir, "log");
@@ -134,8 +153,8 @@ export async function upgradePackages(packages: string[], log: (line: string) =>
     if (started.code !== 0) throw new Error(lastLines(started.err) || "systemd-run failed");
     let shown = 0;
     let said: string[] = [];
+    let text = "";
     const follow = () => {
-      let text = "";
       try {
         text = readFileSync(out, "utf8");
       } catch {
@@ -147,20 +166,21 @@ export async function upgradePackages(packages: string[], log: (line: string) =>
       said = said.slice(-5);
       shown = cut + 1;
     };
-    // the unit runs on its own; it is looked at until it has written its exit code
+    // the unit runs on its own; it is looked at until it has written its exit code.
+    // Only a unit that systemd itself calls ended counts as ended: an update of systemd re-executes it
+    // (`systemctl daemon-reexec` in its trigger), and meanwhile `systemctl is-active` answers nothing
+    // at all — taken for an end once, the update was reported as cut while apt went on to its end.
+    let ended = 0;
     for (;;) {
       await Bun.sleep(1000);
       follow();
       if (existsSync(out + ".code")) break;
       const state = (await run(["systemctl", "is-active", unit], 5000)).out.trim();
-      if (state !== "active" && state !== "activating" && !existsSync(out + ".code")) {
-        await Bun.sleep(1000);
-        if (!existsSync(out + ".code")) throw new Error(`The update stopped without finishing (${state})`);
-      }
+      ended = state === "inactive" || state === "failed" ? ended + 1 : 0;
+      if (ended >= 3 && !existsSync(out + ".code")) throw new Error(`The update stopped without finishing (${state})`);
     }
     follow();
-    const exit = Number(readFileSync(out + ".code", "utf8").trim());
-    if (exit !== 0) throw new Error(said.slice(-3).join("\n") || `${cmd[0]} exited with ${exit}`);
+    return { exit: Number(readFileSync(out + ".code", "utf8").trim()), said, text };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

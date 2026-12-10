@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseAptSimulation, parseDnfCheck } from "../src/pkgupdates";
+import { HASH_MISMATCH, parseAptSimulation, parseDnfCheck } from "../src/pkgupdates";
 
 test("parseAptSimulation: what apt-get -s upgrade would install", () => {
   const out = `Reading package lists...
@@ -32,4 +32,12 @@ grub2-tools.x86_64              1:2.06-123.fc40               updates
     { name: "bash", from: "", to: "5.2.26-3.fc40", security: false },
     { name: "kernel-core", from: "", to: "6.11.4-201.fc40", security: false },
   ]);
+});
+
+test("HASH_MISMATCH: a package damaged on its way is told from other failures", () => {
+  const damaged = `Err:13 http://security.debian.org/debian-security trixie-security/main amd64 linux-image-6.12.121+deb13-amd64 amd64 6.12.121-1
+  Hash Sum mismatch
+E: Failed to fetch http://security.debian.org/debian-security/pool/updates/main/l/linux-signed-amd64/linux-image-6.12.121%2bdeb13-amd64_6.12.121-1_amd64.deb  Hash Sum mismatch`;
+  expect(HASH_MISMATCH.test(damaged)).toBe(true);
+  expect(HASH_MISMATCH.test("E: Could not get lock /var/lib/dpkg/lock-frontend")).toBe(false);
 });
