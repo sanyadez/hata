@@ -5516,6 +5516,7 @@
   "tv.pick.kodi": "films from the folders",
   "tv.pick.browser": "the screen's own page",
   "tv.pick.dark": "The screen is off. A press turns it on with that:",
+  "tv.pick.darkOrNone": "The screen is off or not connected. Once a TV or monitor is plugged in, a press turns it on with that:",
   "tv.pick.console": "Hata shows nothing. A press puts that on the screen:",
   "tv.marks.copy": "Copy the address",
   "tv.marks.earlier": "Earlier",

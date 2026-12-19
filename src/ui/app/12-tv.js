@@ -759,6 +759,10 @@ function tvStage(tv, { live = false, go, show, hide, media = null }) {
   const b = tv.browser;
   const badge = (iconName, plain = false) => uiMark({ icon: iconName, tone: plain ? "plain" : "accent" });
   const words = (mark, title, sub, ...more) => uiScreenWords({ mark, title, sub }, ...more);
+  // no TV or monitor on any output: nothing put there would be seen. A monitor asleep reads "disconnected"
+  // too, so while the screen is off it is only said beside the choice
+  const seen = (tv.displays ?? []).some((d) => d.connected);
+  if (!seen && tv.screen !== "dark") return uiScreen("", words(badge("tv", true), t("tv.noScreenTitle"), t(tv.displays?.length ? "tv.noScreen" : "tv.noOutput")));
   // where what plays is, along the stage's lower edge; with `media` it is also pulled to another place
   const bar = (time, total) => total > 0 && uiScreenBar(Math.min(100, (time / total) * 100), media && { label: t("tv.position"), seek: (v) => media.seek(v) });
   if (tv.screen === "browser") {
@@ -781,7 +785,7 @@ function tvStage(tv, { live = false, go, show, hide, media = null }) {
     ...(b.installed ? (b.bookmarks ?? []).slice(0, 4) : []).map((one) => tile(false, tvMarkIcon(one), one.name || tvHost(one.url), tvHost(one.url), () => go("url", one.url))),
   ].filter(Boolean);
   if (!tiles.length) return uiScreen("", words(badge("film"), t("tv.needsTitle"), t("tv.stage.needs")));
-  return uiScreen("pick", uiScreenPick({ icon: tv.screen === "dark" ? "power" : "terminal", text: t(tv.screen === "dark" ? "tv.pick.dark" : "tv.pick.console") }, tiles));
+  return uiScreen("pick", uiScreenPick({ icon: tv.screen === "dark" ? "power" : "terminal", text: t(tv.screen === "dark" ? (seen ? "tv.pick.dark" : "tv.pick.darkOrNone") : "tv.pick.console") }, tiles));
 }
 
 /**
