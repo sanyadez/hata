@@ -66,7 +66,7 @@ test("a single word is a name ending in .local; a whole name is kept as it is", 
 
 test("an app's page as the person would open it", () => {
   const app = { name: "adminer", port: 8080, scheme: "http", index: "/" };
-  const domains = ["hata-pc.example.com", "test.local"];
+  const domains = { domain: "hata-pc.example.com", local: "test.local", port: 8081, address: "192.168.1.128" };
   // opened by its address: that host and the app's port, not the machine's name
   expect(webAddress(app, "http://192.168.1.128", domains)).toBe("http://192.168.1.128:8080/");
   // opened by its domain or its local name: the app's own name there
@@ -74,6 +74,15 @@ test("an app's page as the person would open it", () => {
   expect(webAddress({ ...app, subdomain: "db" }, "http://test.local:8081", domains)).toBe("http://db.test.local:8081/");
   // an app that names a host of its own keeps it; one without a page has no address
   expect(webAddress({ ...app, hostname: "nas.lan", index: "/ui" }, "http://192.168.1.128", domains)).toBe("http://nas.lan:8080/ui");
+  // set to be opened always one way, whatever Hata was opened by
+  const named = { ...app, opens: "domain" };
+  expect(webAddress(named, "http://192.168.1.128:8081", domains)).toBe("https://adminer.hata-pc.example.com/");
+  expect(webAddress(named, "http://192.168.1.128:8081", { ...domains, domain: "" })).toBe("http://adminer.test.local:8081/");
+  expect(webAddress(named, "http://test.local:8081", domains)).toBe("http://adminer.test.local:8081/");
+  expect(webAddress(named, "http://192.168.1.128", { ...domains, domain: "", local: "" })).toBe("http://192.168.1.128:8080/");
+  const plain = { ...app, opens: "address" };
+  expect(webAddress(plain, "https://hata-pc.example.com", domains)).toBe("http://192.168.1.128:8080/");
+  expect(webAddress(plain, "http://100.64.0.5", domains)).toBe("http://100.64.0.5:8080/");
   expect(webAddress({ name: "worker" }, "http://192.168.1.128", domains)).toBeNull();
   expect(webAddress(app, "not a url", domains)).toBeNull();
 });

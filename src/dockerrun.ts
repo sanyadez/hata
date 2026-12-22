@@ -149,5 +149,5 @@ export function parseDockerRun(text: unknown): RunImport | string {
   service.name = name;
   if (!service.restart) service.restart = "unless-stopped";
   const web = service.ports.find((p) => p.protocol === "tcp" && p.host);
-  return { name, edit: { title: "", icon: "", web: { scheme: "http", host: "", port: web?.host ?? "", path: "/", domain: "" }, services: [service] }, ignored };
+  return { name, edit: { title: "", icon: "", web: { scheme: "http", host: "", port: web?.host ?? "", path: "/", domain: "", opens: "" }, services: [service] }, ignored };
 }

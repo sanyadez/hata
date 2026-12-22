@@ -28,7 +28,7 @@ const app = (name: string, status: InstalledApp["status"], states: string[] = ["
   scheme: "http",
   hostname: "",
   status,
-  subdomain: "",
+  subdomain: "", opens: "",
   notes: false,
   login: "",
   store: "",

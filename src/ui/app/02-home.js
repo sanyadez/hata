@@ -15,23 +15,37 @@ function appIcon(app, size = "") {
   return h("img", { class: `ui-app-icon${size ? " ui-app-icon-" + size : ""}`, src: app.icon, alt: "", loading: "lazy", referrerPolicy: "no-referrer", onerror: (e) => e.target.replaceWith(letter) });
 }
 
-/** The app's own name under the domain (the one that is set, or the local one), when Hata itself is opened by that domain; otherwise null */
+/** The domain Hata itself is opened by: the one that is set, or the name on the home network; undefined — by an address */
+const openedDomain = () => [state.overview?.site?.domain, state.overview?.site?.local].find((name) => name && location.hostname === name);
+
+/**
+ * The app's place under the domain, `{ host, origin }`, when its tile leads there: Hata itself is opened by
+ * that domain, or the app is set to be opened by it always; otherwise null. The same rule as `webAddress` of the server.
+ */
 function appDomain(app) {
+  if (app.hostname || app.opens === "address") return null;
   const site = state.overview?.site;
-  const domain = [site?.domain, site?.local].find((name) => name && location.hostname === name);
-  return domain && !app.hostname ? `${app.subdomain || app.name.replace(/_/g, "-")}.${domain}` : null;
+  const label = app.subdomain || app.name.replace(/_/g, "-");
+  const opened = openedDomain();
+  if (opened) return { host: `${label}.${opened}`, origin: `${location.protocol}//${label}.${opened}${location.port ? ":" + location.port : ""}` };
+  if (app.opens !== "domain") return null;
+  if (site?.domain) return { host: `${label}.${site.domain}`, origin: `https://${label}.${site.domain}` };
+  return site?.local ? { host: `${label}.${site.local}`, origin: `http://${label}.${site.local}${site.port === 80 ? "" : ":" + site.port}` } : null;
 }
+
+/** The host an app's port is opened at: another computer's, this server's own address when a name is not wanted, or the host Hata is opened at */
+const appHostname = (app) => app.hostname || (app.opens === "address" && openedDomain() && state.overview.site.address) || location.hostname;
 
 function appUrl(app) {
   if (!app.port) return null;
-  const host = appDomain(app);
-  if (host) return `${location.protocol}//${host}${location.port ? ":" + location.port : ""}${app.index}`;
-  return `${app.scheme}://${app.hostname || location.hostname}:${app.port}${app.index}`;
+  const named = appDomain(app);
+  if (named) return `${named.origin}${app.index}`;
+  return `${app.scheme}://${appHostname(app)}:${app.port}${app.index}`;
 }
 
 /** What the tile shows under the name: where the app answers */
 function appAddress(app) {
-  return app.port ? (appDomain(app) ?? `${app.hostname || location.hostname}:${app.port}`) : "";
+  return app.port ? (appDomain(app)?.host ?? `${appHostname(app)}:${app.port}`) : "";
 }
 
 const isUp = (app) => app.status === "running" || app.status === "partial";

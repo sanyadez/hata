@@ -271,9 +271,18 @@ function appSettingsForm(model, memoryTotal, app, installed) {
     const names = domains.map((name) => `${label || "…"}.${name}`).join(", ");
     domainHint.textContent = t(installed?.hostname || host.value.trim() ? "edit.webDomainElsewhere" : "edit.webDomainHint", { names });
   };
-  domain.addEventListener("input", sayDomain);
-  host.addEventListener("input", sayDomain);
+  // where the tile leads: as Hata is opened, or always one of the two ways
+  const opens = choice(model.web.opens ?? "", ["", "domain", "address"].map((way) => [way, t("edit.opens." + (way || "auto"))]), t("edit.opens"));
+  const opensHint = h("span", { class: "muted small" });
+  const sayOpens = () => {
+    const away = host.value.trim();
+    const label = domain.value.trim().toLowerCase() || usual || "…";
+    const at = { name: label, subdomain: label, hostname: "", opens: opens.value, port: port.value.trim() || installed?.port || "…", scheme: scheme.value, index: "" };
+    opensHint.textContent = away ? t("edit.webDomainElsewhere") : t("edit.opensHint." + (opens.value || "auto"), { address: appUrl(at) });
+  };
+  for (const field of [domain, host, port, scheme, opens]) field.addEventListener(field.tagName === "SELECT" ? "change" : "input", () => (sayDomain(), sayOpens()));
   sayDomain();
+  sayOpens();
   // the services are tabs: one is added by name, the one shown can be taken out
   const services = model.services.map((service) => ({ name: service.name, form: serviceForm(service, memoryTotal, app ?? "") }));
   let shown = 0;
@@ -323,11 +332,12 @@ function appSettingsForm(model, memoryTotal, app, installed) {
       iconField_.el,
       formRow(t("edit.webUi"), uiAffix(...[scheme, host, h("span", { class: "muted" }, ":"), port, path]), t("edit.webUiHint")),
       domains.length > 0 && formRow(t("edit.webDomain"), [uiAffix(...[domain, h("span", { class: "muted mono" }, "." + domains[0])]), domainHint]),
+      domains.length > 0 && formRow(t("edit.opens"), [opens, opensHint]),
       uiFormRow(t("edit.services"), tabs, null, { group: true }),
       body,
     ),
     pickedIcon: () => iconField_.picked,
-    value: () => ({ title: title.value, icon: iconUrl.value, web: { scheme: scheme.value, host: host.value, port: port.value, path: path.value, domain: domain.value.trim().toLowerCase() === usual ? "" : domain.value.trim() }, services: services.map((service) => ({ name: service.name, ...service.form.value() })), owners: ownersOf(services) }),
+    value: () => ({ title: title.value, icon: iconUrl.value, web: { scheme: scheme.value, host: host.value, port: port.value, path: path.value, domain: domain.value.trim().toLowerCase() === usual ? "" : domain.value.trim(), opens: opens.value }, services: services.map((service) => ({ name: service.name, ...service.form.value() })), owners: ownersOf(services) }),
   };
 }
 

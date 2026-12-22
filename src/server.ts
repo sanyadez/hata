@@ -1249,7 +1249,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
       arch: ARCH,
       adblock: admin ? blockSummary() : null,
       // with a domain, apps are opened at <label>.<domain> when Hata itself is opened by that domain
-      site: { domain: siteDomain(), mode: settings.https.mode, local: localDomain() },
+      site: { domain: siteDomain(), mode: settings.https.mode, local: localDomain(), port: listenAddress().port, address: lanAddress() },
       // whether the assistant can be asked: the pages offer it next to what is wrong
       assistant: admin && assistantReady(assistantConfig()),
       // what plays on the server's own screen, for the chip every page shows

@@ -331,7 +331,7 @@ export function installedNames(): string[] {
 
 export type AppStatus = "running" | "partial" | "stopped" | "unknown";
 
-export interface InstalledApp extends Pick<AppMeta, "title" | "icon" | "port" | "index" | "scheme" | "hostname" | "subdomain"> {
+export interface InstalledApp extends Pick<AppMeta, "title" | "icon" | "port" | "index" | "scheme" | "hostname" | "subdomain" | "opens"> {
   name: string;
   status: AppStatus;
   /** Store the app came from; "" — a custom app */
@@ -391,6 +391,7 @@ function describeApp(name: string, containers: ContainerSummary[] | null, lang: 
     scheme: meta.scheme,
     hostname: meta.hostname,
     subdomain: meta.subdomain,
+    opens: meta.opens,
     status: containers === null ? "unknown" : appStatus(own.map((c) => ({ service: c.Labels[SERVICE_LABEL] ?? "", state: c.State, status: c.Status })), compose),
     store: recordedStore(name, compose),
     update: planStoreUpdate(name) !== null,
