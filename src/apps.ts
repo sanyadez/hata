@@ -22,9 +22,11 @@ import { IMAGE_MIME, imageType } from "./wallpapers";
 import { DATA_DIR, saveSettings, SECRETS_DIR, settings, timezone } from "./config";
 import { canWrite, mayGive, writerOf, writtenFolders, type Who } from "./appowners";
 import { record } from "./activity";
-import { compose as runCompose, composeCmd, containerStats, imageUser, inspectContainer, listContainers, PROJECT_LABEL, SERVICE_LABEL, type ContainerInspect, type ContainerStats, type ContainerSummary } from "./docker";
+import { run as runProgram, compose as runCompose, composeCmd, containerStats, imageUser, inspectContainer, listContainers, PROJECT_LABEL, SERVICE_LABEL, type ContainerInspect, type ContainerStats, type ContainerSummary } from "./docker";
 import { writeTextAtomic } from "./fsutil";
 import { newerImages } from "./images";
+import { buildables, cleanBuilds, likelyFolders, notInRegistry, offerBuild, type Buildable, type BuildOffer } from "./localimages";
+import { answered } from "./netroom";
 import { guessBase, merge3, same, type MergeChange } from "./merge";
 import { answer, casaosOf, changedNotes, cleanLogin, movePorts, envLine, foundInLog, loginValues, loginView, filled, ownCasaos, settingFolders, settingsForm, startingEnv, viewCompose, webPortOf, type FormSetting, type HataMeta, type IndexApp, type Login, type LoginValues, type LoginView } from "./hataapp";
 import { labelOf, siteDomain } from "./site";
@@ -60,7 +62,7 @@ function assertInstalled(name: string): void {
 
 // --- Jobs -------------------------------------------------------------------------------------------
 
-export type JobKind = "install" | "update" | "start" | "stop" | "restart" | "remove" | "apply" | "backup" | "restore" | "import" | "move" | "docker" | "dockermove" | "tailscale" | "copyin" | "filecopy" | "filemove" | "transfer" | "moveapp" | "extract" | "format" | "fsck" | "wipe" | "surface" | "writetest" | "image" | "restoreimage" | "pool" | "sysupdate" | "guest" | "client" | "template" | "clone" | "resize" | "incus" | "container" | "disc" | "upload" | "tv";
+export type JobKind = "install" | "update" | "build" | "start" | "stop" | "restart" | "remove" | "apply" | "backup" | "restore" | "import" | "move" | "docker" | "dockermove" | "tailscale" | "copyin" | "filecopy" | "filemove" | "transfer" | "moveapp" | "extract" | "format" | "fsck" | "wipe" | "surface" | "writetest" | "image" | "restoreimage" | "pool" | "sysupdate" | "guest" | "client" | "template" | "clone" | "resize" | "incus" | "container" | "disc" | "upload" | "tv";
 
 export interface Job {
   id: string;
@@ -186,6 +188,13 @@ export function stoppable(job: Job, stopper: AbortController): void {
   job.stoppable = true;
   void jobFinished(job).then(() => stoppers.delete(job.id));
   bus.publish("job", { job: { id: job.id, app: job.app, kind: job.kind, status: job.status, stoppable: true } });
+}
+
+/** The part of the work that could be cut short is over */
+function notStoppable(job: Job): void {
+  stoppers.delete(job.id);
+  job.stoppable = false;
+  bus.publish("job", { job: { id: job.id, app: job.app, kind: job.kind, status: job.status, stoppable: false } });
 }
 
 /** Asks a running job to stop; false when it cannot be */
@@ -331,13 +340,15 @@ export function installedNames(): string[] {
 
 export type AppStatus = "running" | "partial" | "stopped" | "unknown";
 
-export interface InstalledApp extends Pick<AppMeta, "title" | "icon" | "port" | "index" | "scheme" | "hostname" | "subdomain"> {
+export interface InstalledApp extends Pick<AppMeta, "title" | "icon" | "port" | "index" | "scheme" | "hostname" | "subdomain" | "opens"> {
   name: string;
   status: AppStatus;
   /** Store the app came from; "" — a custom app */
   store: string;
   /** The store has a newer version of the app */
   update: boolean;
+  /** Every image of the app is built on this server: there is nothing to download */
+  built: boolean;
   /** Images of the app that their registry has a newer version of */
   newer: string[];
   /** Behind Hata's sign-in */
@@ -391,9 +402,11 @@ function describeApp(name: string, containers: ContainerSummary[] | null, lang: 
     scheme: meta.scheme,
     hostname: meta.hostname,
     subdomain: meta.subdomain,
+    opens: meta.opens,
     status: containers === null ? "unknown" : appStatus(own.map((c) => ({ service: c.Labels[SERVICE_LABEL] ?? "", state: c.State, status: c.Status })), compose),
     store: recordedStore(name, compose),
     update: planStoreUpdate(name) !== null,
+    built: compose !== null && toPull(name, compose)?.length === 0,
     newer: newerImages(own),
     protected: settings.access[name]?.protect === true,
     job: job ? { id: job.id, kind: job.kind, stoppable: job.stoppable, progress: job.progress, last: job.last } : null,
@@ -1148,19 +1161,111 @@ export function appAction(name: string, action: string, user: string): Job {
       return startJob(name, "stop", user, (log) => dc(name, ["stop"], log));
     case "restart":
       return startJob(name, "restart", user, (log) => dc(name, ["restart"], log));
-    case "update":
+    case "update": {
+      const compose = viewOf(name);
+      const only = compose && toPull(name, compose);
+      if (only?.length === 0) throw new AppError("app.builtHere", 409);
       return startJob(name, "update", user, async (log) => {
         writeEnv(name);
         await beforeUpdate?.(name, log);
         const before = await imagesNow(name);
-        await dc(name, ["pull"], log);
+        await dc(name, ["pull", ...(only ?? [])], log).catch((e) => {
+          throw notInRegistry(e.message) ? new AppError("app.notInRegistry") : e;
+        });
         await dc(name, ["up", "-d", "--remove-orphans"], log);
         await updated(name, before, log);
       });
+    }
     default:
       throw new AppError("app.badAction");
   }
 }
+
+// --- An image built on this server ---------------------------------------------------------------------
+
+/** The services whose images come from a registry; null — all of them, none is known to be built here */
+function toPull(name: string, compose: Compose): string[] | null {
+  const kept = settings.builds[name];
+  if (!kept) return null;
+  const services = Object.entries(compose.services as Record<string, Compose>);
+  const others = services.filter(([service, s]) => !kept[service] || kept[service].image !== s?.image).map(([service]) => service);
+  return others.length === services.length ? null : others;
+}
+
+const hasDockerfile = (dir: string): boolean => answered(dir) !== false && existsSync(join(dir, "Dockerfile"));
+
+/** What of an app can be built here and from where (`offerBuild`); `near` — a folder with a Dockerfile next to the app's data */
+export function appBuilds(name: string): BuildOffer {
+  assertInstalled(name);
+  const compose = viewOf(name);
+  if (!compose) throw new AppError("app.badCompose");
+  // the volumes as rows: written in short, they are not read as folders
+  const rows = structuredClone(compose);
+  normalize(rows, settings.dataRoot);
+  const near = likelyFolders(bindSources(rows), [settings.dataRoot, join(settings.dataRoot, "AppData")]).find(hasDockerfile) ?? "";
+  // a file taken over from elsewhere names its folder from where it was: that place is not here any more
+  const there = (b: Buildable) => hasDockerfile(b.dir) || (b.declared && answered(b.dir) !== false && existsSync(b.dir));
+  return offerBuild(buildables(name, compose, appDir(name), settings.builds[name]), near, there);
+}
+
+/**
+ * Builds the image of one service anew from its folder and starts the app on it; the image it ran before
+ * goes the way it goes after an update. The app runs on until the build is done, and a build that fails
+ * or is stopped changes nothing.
+ */
+export function rebuildImage(name: string, input: { service?: unknown; dir?: unknown; fresh?: unknown }, user: string): Job {
+  assertInstalled(name);
+  const compose = viewOf(name);
+  if (!compose) throw new AppError("app.badCompose");
+  const all = buildables(name, compose, appDir(name));
+  const one = input.service === undefined && all.length === 1 ? all[0] : all.find((b) => b.service === input.service);
+  if (!one) throw new AppError("app.badService");
+  const typed = typeof input.dir === "string" ? input.dir.trim().replace(/(.)\/+$/, "$1") : "";
+  // the folder the compose file itself names is built by compose, with the arguments written there
+  const byCompose = one.declared && (typed === "" || typed === one.dir);
+  if (!byCompose) {
+    if (!typed.startsWith("/") || typed.includes("\0")) throw new AppError("app.buildFolder");
+    if (answered(typed) === false) throw new AppError("files.placeSilent", 503);
+    if (!hasDockerfile(typed)) throw new AppError("app.noDockerfile", 400, { dir: typed });
+  }
+  const fresh = input.fresh === true ? ["--no-cache"] : [];
+  const stopper = new AbortController();
+  const job = startJob(name, "build", user, async (log) => {
+    writeEnv(name);
+    const before = await imagesNow(name);
+    if (byCompose) {
+      await dc(name, ["build", ...fresh, one.service], log, stopper.signal);
+      // the folder of the file is the one used last: another one kept from before is not offered again
+      if (settings.builds[name]?.[one.service]) {
+        const { [one.service]: _, ...others } = settings.builds[name];
+        settings.builds = cleanBuilds({ ...settings.builds, [name]: others });
+        saveSettings();
+      }
+    }
+    else {
+      log(`$ docker build ${[...fresh, "-t", one.image, typed].join(" ")}`);
+      const { code, output } = await runProgram(["docker", "build", ...fresh, "-t", one.image, typed], { onLine: log, signal: stopper.signal });
+      if (code !== 0) throw new Error(output.split("\n").slice(-3).join("\n") || `docker build exited with ${code}`);
+      settings.builds = { ...settings.builds, [name]: { ...settings.builds[name], [one.service]: { dir: typed, image: one.image } } };
+      saveSettings();
+    }
+    if (stopper.signal.aborted) throw new Error("Stopped.");
+    // from here on the containers are replaced: half of that would leave the app down
+    notStoppable(job);
+    await beforeUpdate?.(name, log);
+    await dc(name, ["up", "-d", "--remove-orphans"], log);
+    await updated(name, before, log);
+  });
+  stoppable(job, stopper);
+  return job;
+}
+
+onAppRemoved((name) => {
+  if (!(name in settings.builds)) return;
+  const { [name]: _, ...rest } = settings.builds;
+  settings.builds = rest;
+  saveSettings();
+});
 
 // --- Where an app came from, and the store's newer version of it --------------------------------------
 

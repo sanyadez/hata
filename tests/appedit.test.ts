@@ -167,6 +167,20 @@ test("the fields of a service", () => {
   expect(edit((form) => (form.services[0]!.command = ["nginx -T"])).compose.services.web.command).toBe("nginx -T");
 });
 
+test("where the tile leads is kept in x-casaos, left alone by a form that does not send it", () => {
+  const set = edit((form) => (form.web.opens = "domain"));
+  expect(set.compose["x-casaos"].opens).toBe("domain");
+  expect(appMeta(set.compose, "en").opens).toBe("domain");
+  const again = structuredClone(set.compose);
+  const form: any = readEdit(again, "en");
+  delete form.web.opens;
+  expect(applyEdit(again, form, "en")).toBeNull();
+  expect(again["x-casaos"].opens).toBe("domain");
+  expect(applyEdit(again, { ...form, web: { ...form.web, opens: "" } }, "en")).toBeNull();
+  expect(again["x-casaos"].opens).toBeUndefined();
+  expect(edit((form) => (form.web.opens = "anything" as any)).compose["x-casaos"].opens).toBeUndefined();
+});
+
 test("the name under the domain: one label, kept in x-casaos, left alone by a form that does not send it", () => {
   const named = edit((form) => (form.web.domain = "DB"));
   expect(named.error).toBeNull();

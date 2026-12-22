@@ -50,13 +50,23 @@ export const appLabel = (name: string): string => name.replace(/_/g, "-");
 /** The label an app answers to: the one chosen for it, or the one its name gives */
 export const labelOf = (app: { name: string; subdomain?: string }): string => app.subdomain || appLabel(app.name);
 
-/** The address of an app under the domain */
+/** What the page needs to lead to an app by a name or by an address, however Hata itself was opened */
+export interface Site {
+  /** The domain that is set, always over HTTPS; "" — none */
+  domain: string;
+  /** The name on the home network, over plain HTTP at Hata's `port`; "" — off */
+  local: string;
+  port: number;
+  /** This server's address on the home network */
+  address: string;
+}
+
 /**
- * The address of an app's page as the person would open it, the way the tile does: with Hata opened by
- * its domain (or its local name), `<label>.<domain>`; otherwise the host Hata was opened at and the
- * app's port. `origin` is where Hata was opened, `http://192.168.1.10`; null — the app has no page.
+ * The address of an app's page as the person would open it, the way the tile does (`appUrl` of the page
+ * is the same rule): with Hata opened by its domain (or its local name), `<label>.<domain>`; otherwise the
+ * host Hata was opened at and the app's port — unless the app is set to be opened always one way. `origin` is where Hata was opened, `http://192.168.1.10`; null — the app has no page.
  */
-export function webAddress(app: { name: string; subdomain?: string; port?: number | string; scheme?: string; index?: string; hostname?: string }, origin: string, domains: string[]): string | null {
+export function webAddress(app: { name: string; subdomain?: string; port?: number | string; scheme?: string; index?: string; hostname?: string; opens?: string }, origin: string, site: Site): string | null {
   if (!app.port) return null;
   let at: URL;
   try {
@@ -65,8 +75,14 @@ export function webAddress(app: { name: string; subdomain?: string; port?: numbe
     return null;
   }
   const index = app.index || "/";
-  if (!app.hostname && domains.includes(at.hostname)) return `${at.protocol}//${labelOf(app)}.${at.hostname}${at.port ? ":" + at.port : ""}${index}`;
-  return `${app.scheme || "http"}://${app.hostname || at.hostname}:${app.port}${index}`;
+  const named = [site.domain, site.local].filter(Boolean).includes(at.hostname);
+  if (!app.hostname && app.opens !== "address") {
+    if (named) return `${at.protocol}//${labelOf(app)}.${at.hostname}${at.port ? ":" + at.port : ""}${index}`;
+    if (app.opens === "domain" && site.domain) return `https://${labelOf(app)}.${site.domain}${index}`;
+    if (app.opens === "domain" && site.local) return `http://${labelOf(app)}.${site.local}${site.port === 80 ? "" : ":" + site.port}${index}`;
+  }
+  const host = named && app.opens === "address" ? site.address || at.hostname : at.hostname;
+  return `${app.scheme || "http"}://${app.hostname || host}:${app.port}${index}`;
 }
 
 /** Whether the names of the certificates served cover a host: by name, or a wildcard and the domain it is of */

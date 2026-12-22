@@ -118,10 +118,13 @@ let running: Promise<void> | null = null;
 
 const keyOf = (c: ContainerSummary): string => `${c.ImageID} ${c.Image}`;
 
+/** Built on this server: an image of the same name in a registry is somebody else's */
+const builtHere = (c: ContainerSummary): boolean => Object.values(settings.builds[c.Labels[PROJECT_LABEL] ?? ""] ?? {}).some((b) => b.image === c.Image);
+
 /** The images among these containers that their registry has a newer version of */
 export function newerImages(containers: ContainerSummary[]): string[] {
   if (!settings.images.check) return [];
-  return [...new Set(containers.filter((c) => keyOf(c) in state.stale).map((c) => c.Image))];
+  return [...new Set(containers.filter((c) => keyOf(c) in state.stale && !builtHere(c)).map((c) => c.Image))];
 }
 
 export interface ImagesStatus {

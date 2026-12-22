@@ -146,6 +146,8 @@ export interface AppMeta {
   hostname: string;
   /** The app's own name under Hata's domain (`<subdomain>.<domain>`); "" — the app's name */
   subdomain: string;
+  /** Where the tile leads: always the name under the domain, always the address and port, or "" — the way Hata itself is opened */
+  opens: Opens;
   /** Text the store asks to show before installing (markdown) */
   tips: string;
   website: string;
@@ -155,6 +157,10 @@ const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "n
 const httpUrl = (v: unknown): string => (typeof v === "string" && /^https?:\/\//i.test(v) ? v : "");
 /** An icon: an address, or the picture itself (a store of Hata's format gives it so) */
 export const iconUrl = (v: unknown): string => httpUrl(v) || (typeof v === "string" && /^data:image\/(svg\+xml|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : "");
+
+/** How an app is opened from its tile */
+export type Opens = "" | "domain" | "address";
+export const readOpens = (v: unknown): Opens => (v === "domain" || v === "address" ? v : "");
 
 /** One label of a host name */
 export const SUBDOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -179,6 +185,7 @@ export function appMeta(compose: Compose, lang: string): AppMeta {
     scheme: str(x.scheme) === "https" ? "https" : "http",
     hostname: /^[a-z0-9.-]+$/i.test(str(x.hostname)) ? str(x.hostname) : "",
     subdomain: SUBDOMAIN_RE.test(str(x.subdomain)) ? str(x.subdomain) : "",
+    opens: readOpens(x.opens),
     tips: localize(isObject(x.tips) ? x.tips.before_install : undefined, lang),
     website: httpUrl(x.website),
   };

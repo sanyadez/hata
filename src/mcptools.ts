@@ -13,6 +13,7 @@
  * the values that look like secrets hidden (`maskCompose`): what an agent reads leaves this machine.
  */
 import { localDomain, siteDomain, webAddress } from "./site";
+import { lanAddress } from "./integration";
 import { recent, record } from "./activity";
 import { listenAddress, settings } from "./config";
 import { type Level } from "./agents";
@@ -226,7 +227,7 @@ async function settle(job: Job, wait = WAIT_MS) {
 }
 
 /** An app's page as the caller would open it; the host name of the machine is often no address at all */
-const addressOf = (app: Omit<InstalledApp, "login">, caller?: Caller): string | null => (caller?.origin ? webAddress(app, caller.origin, [siteDomain(), localDomain()].filter(Boolean)) : null);
+const addressOf = (app: Omit<InstalledApp, "login">, caller?: Caller): string | null => (caller?.origin ? webAddress(app, caller.origin, { domain: siteDomain(), local: localDomain(), port: listenAddress().port, address: lanAddress() }) : null);
 
 const brief = (app: Omit<InstalledApp, "login">, caller?: Caller) => ({
   name: app.name,
