@@ -322,7 +322,7 @@ Early development. What works today:
   into, with a limit of how much it takes —, for a day, a week, a month or until removed, with a
   password if you like; a link of a member stops working once the folder is no longer theirs, and every
   link is listed under "Links" in Files;
-- users: administrators, members (who see the apps and open them, nothing more) and shared guest accounts;
+- users: administrators, members (who see the apps and open them, nothing more) and shared guest accounts, which can be let in from the home network without a password;
   a picture of one's own in the account, shown in the head of the page and the list of users;
   invitations by link; two-factor sign-in with an authenticator app and recovery codes; passkeys (sign in with the
   device's fingerprint, face or PIN) when Hata is reached by a domain over HTTPS; a rule that every

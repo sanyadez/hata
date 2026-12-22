@@ -117,8 +117,9 @@ export interface Settings {
   storage: { automount: boolean; ignored: string[]; smart: SmartLimits; /** How long a hard disk waits idle before it stops spinning, minutes, by serial */ sleep: Record<string, number> };
   /** The server shuts down and wakes by its clock (`powering.ts`) */
   power: PowerSchedule;
-  /** Sign-in rules: `adminTwoFactor` — an administrator without two-factor sign-in acts as a member until it is on */
-  security: { adminTwoFactor: boolean };
+  /** Sign-in rules: `adminTwoFactor` — an administrator without two-factor sign-in acts as a member until it is on;
+   *  `guest` — the id of the guest account anyone at home enters without a password; "" — nobody does */
+  security: { adminTwoFactor: boolean; guest: string };
   /** `outside` — the interfaces the internet comes in on: nothing of the server answers there (`outside.ts`) */
   network: { outside: string[] };
   /** Protection from a disk failure: which disk holds parity and which are protected (`snapraid.ts`) */
@@ -276,7 +277,7 @@ const DEFAULTS: Settings = {
   local: { enabled: true, name: "hata.local" },
   storage: { automount: false, ignored: [], smart: DEFAULT_SMART, sleep: {} },
   power: POWER_DEFAULTS,
-  security: { adminTwoFactor: false },
+  security: { adminTwoFactor: false, guest: "" },
   network: { outside: [] },
   snapraid: { parity: "", parity2: "", data: [], appData: false, time: "05:00", scrub: true, deleteLimit: 50 },
   folders: [],
@@ -379,7 +380,7 @@ export const settings: Settings = {
   },
   trash: { days: trashDays(isPlainObject(saved.trash) ? saved.trash.days : undefined) ?? DEFAULTS.trash.days },
   network: { outside: cleanOutside(isPlainObject(saved.network) ? saved.network.outside : []) },
-  security: { adminTwoFactor: isPlainObject(saved.security) && saved.security.adminTwoFactor === true },
+  security: { adminTwoFactor: isPlainObject(saved.security) && saved.security.adminTwoFactor === true, guest: isPlainObject(saved.security) && typeof saved.security.guest === "string" ? saved.security.guest : "" },
   load: { ...LOAD_DEFAULTS, ...(loadWarn(saved.load) ?? {}) },
   storage: { automount: isPlainObject(saved.storage) && saved.storage.automount === true, ignored: isPlainObject(saved.storage) && Array.isArray(saved.storage.ignored) ? saved.storage.ignored.filter((id): id is string => typeof id === "string") : [], smart: { ...DEFAULT_SMART, ...(isPlainObject(saved.storage) ? (smartLimits(saved.storage.smart) ?? {}) : {}) }, sleep: cleanSleep(isPlainObject(saved.storage) ? saved.storage.sleep : {}) },
   power: ((read) => (typeof read === "string" ? POWER_DEFAULTS : read))(saved.power === undefined ? POWER_DEFAULTS : readPowerSchedule(saved.power)),
@@ -564,6 +565,10 @@ export function updateSettings(patch: Record<string, unknown>): string | null {
   if ("security" in patch) {
     if (!isPlainObject(patch.security)) return "settings.badSecurity";
     if ("adminTwoFactor" in patch.security) next.security = { ...next.security, adminTwoFactor: patch.security.adminTwoFactor === true };
+    if ("guest" in patch.security) {
+      if (typeof patch.security.guest !== "string") return "settings.badSecurity";
+      next.security = { ...next.security, guest: patch.security.guest };
+    }
   }
   if ("appearance" in patch) {
     const appearance = isPlainObject(patch.appearance) ? changeAppearance(next.appearance, patch.appearance) : null;

@@ -3915,7 +3915,7 @@
   "ha.people.title": "Who can see it on Home",
   "ha.people.lead": "Tiles of this Home Assistant that an administrator adds to Home are also shown to these users, and they can control them. Administrators see everything.",
   "ha.people.none": "Only administrators",
-  "ha.people.all": "Every user of Hata",
+  "ha.people.all": "Every member of Hata (guests only by name)",
   "ha.people.some": "The users chosen",
   "ha.people.nobody": "No other users yet: everyone in Hata is an administrator.",
   "ha.people.saved": "Saved",
@@ -6785,5 +6785,16 @@
   "edit.owner.give": "Give the folder to the app ({who})",
   "edit.owner.giveHint": "The folder and whatever of root's is inside become the app's user's when it is saved. Files of other users stay as they are.",
   "edit.owner.cannotHere": "The app writes as {who}, and this folder is {owner}'s: it cannot make files right in it. Hata does not change the owner of the whole data folder or a disk's top by itself — give the folders inside to the app in Files (Rights…).",
-  "edit.owner.inFiles": "Open in Files"
+  "edit.owner.inFiles": "Open in Files",
+  "auth.asGuest": "Enter as a guest",
+  "error.auth.guestOff": "Entering as a guest is turned off.",
+  "error.auth.guestAway": "Entering as a guest works only from the home network.",
+  "error.security.notGuest": "Only an account with the role Guest can be entered without a password.",
+  "users.guestEntry": "Let guests in without a password",
+  "users.guestEntryHint": "The sign-in page gets the button “Enter as a guest”, for devices on the home network only. A guest sees Home and just what you give them.",
+  "users.guestEntryOn": "The button “Enter as a guest” on the sign-in page opens the account “{name}”, for devices on the home network only. Turning it off signs its guests out.",
+  "users.guestEntryOff": "Off",
+  "users.guestEntryAccess": "What a guest may open",
+  "activity.auth.guestOn": "Guests may now enter without a password ({detail})",
+  "activity.auth.guestOff": "Guests no longer enter without a password ({detail})"
 }

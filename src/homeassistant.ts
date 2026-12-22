@@ -15,7 +15,7 @@ import { AppError } from "./apps";
 import { bus } from "./bus";
 import { SECRETS_DIR } from "./config";
 import { readJsonFile, writeJsonAtomic } from "./fsutil";
-import { areaOf, cleanPeople, cleanUrl, ENTITY_RE, entityName, lowBatteries, serviceOf, show, TOKEN_RE, trouble, updatesOf, type People, type RawState, type Shown, type Update } from "./ha";
+import { areaOf, cleanPeople, cleanUrl, ENTITY_RE, entityName, lowBatteries, serviceOf, show, TOKEN_RE, trouble, updatesOf, sees, type People, type RawState, type Shown, type Update } from "./ha";
 import { browseQuery, parseAnswer } from "./netplace";
 
 const FILE = join(SECRETS_DIR, "homeassistant.json");
@@ -382,7 +382,7 @@ export function entities(id: string): Shown[] {
 }
 
 /** The servers a user sees tiles of: id, name, address, whether it answers */
-export const visibleTo = (user: { id: string; role: string }) => state.servers.filter((s) => user.role === "admin" || s.people === "all" || (Array.isArray(s.people) && s.people.includes(user.id))).map((s) => ({ id: s.id, name: s.name, url: s.url, here: isHere(s.url), port: portOf(s.url), online: liveOf(s).online && liveOf(s).ready }));
+export const visibleTo = (user: { id: string; role: string }) => state.servers.filter((s) => sees(s.people, user)).map((s) => ({ id: s.id, name: s.name, url: s.url, here: isHere(s.url), port: portOf(s.url), online: liveOf(s).online && liveOf(s).ready }));
 
 /** The states of the tiles asked for (`<server>/<entity>`); null — not known (yet) */
 export function tileStates(keys: string[]): Record<string, Shown | null> {

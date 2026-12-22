@@ -68,6 +68,7 @@ import {
   recordSignIn,
   revokeInvite,
   revokeSessions,
+  trimSessions,
   type Role,
   type User,
   changePassword,
@@ -107,6 +108,7 @@ import { lanAddress } from "./integration";
 import { act, changeConnection, connect as connectService, connectionView, connections, disconnect as disconnectService, integrationKinds, integrationsFound, integrationsOfApps, integrationTrouble, kindView, pictureOf, offerSpecs, rowsNow, specsInUse, streamOf, takeNewerSpec, webrtcAnswer, widgetData } from "./integrations";
 import { act as haAct, addServer as addHa, allowProxy as haAllowProxy, changeServer as changeHa, discover as discoverHa, entities as haEntities, forgetUser as haForgetUser, homeAssistantTrouble, installUpdate as haInstallUpdate, makeBackup as haMakeBackup, removeServer as removeHa, renameEntity as haRename, server as haServer, servers as haServers, tileStates as haTileStates, visibleTo as haVisibleTo } from "./homeassistant";
 import { sees as haSees } from "./ha";
+import { atHome } from "./guestentry";
 import { dockerInfo, type DockerInfo, listContainers, watchEvents } from "./docker";
 import { onPathMoved, abortUpload, fileAccessOf, setFileAccess, copyIn, sizeOf, resumeCopies, locate, validName, archivePlan, dropFavorites, emptyTrash, favoritesOf, setFavorite, extract as extractArchive, find as findFiles, list as listFiles, makeFile, makeFolder, pinFolder, pinnedFolders, readable, readText, remove as removeFiles, rename as renameFile, restore as restoreFiles, setTrashDays, startTrash, summary as filesSummary, transfer, trash, upload, writeText } from "./files";
 import { adoptProject, casaosState, containerDraft, importCount, importList, moveInCasaos, projectDraft, rebuildContainer } from "./import";
@@ -478,13 +480,16 @@ export function memberMay(method: string, path: string, role: Role = "member"): 
 /** Events a member's page receives: job output and the activity log are not for them */
 const MEMBER_EVENTS = new Set(["system", "apps", "store", "modules"]);
 
+/** Who somebody is to Home Assistant's tiles when they are not (yet) an administrator */
+const asSeen = (user: User) => ({ id: user.id, role: user.role === "guest" ? "guest" : "member" });
+
 /**
  * What of an event of Home Assistant a member's page is told: the states of the tiles on the home page,
  * of the servers they see; null — nothing.
  */
 function haEventFor(user: User, event: BusEvent): BusEvent | null {
   const server = haServers().find((s) => s.id === event.id);
-  if (!server || !haSees(server.people, { id: user.id, role: "member" }) || !event.states) return null;
+  if (!server || !haSees(server.people, asSeen(user)) || !event.states) return null;
   const tiled = new Set(haTiles(settings.dashboard).filter((key) => key.startsWith(server.id + "/")).map((key) => key.slice(9)));
   const states = Object.fromEntries(Object.entries(event.states as Record<string, unknown>).filter(([entity]) => tiled.has(entity)));
   return Object.keys(states).length ? { type: "ha", ts: event.ts, id: event.id, states } : null;
@@ -840,6 +845,32 @@ const sockets = {
   },
 };
 
+// --- Entering as a guest ---
+
+/** The guest account anyone at home enters without a password; null — that is off */
+function openGuest(): User | null {
+  const user = settings.security.guest ? findUser(settings.security.guest) : null;
+  return user?.role === "guest" ? user : null;
+}
+
+function askerAtHome(req: Request, server: Server<unknown>): boolean {
+  const host = requestHost(req);
+  const networks = Object.entries(networkInterfaces()).flatMap(([name, list]) => (settings.network.outside.includes(name) ? [] : (list ?? []).flatMap((a) => (a.cidr && !a.internal ? [a.cidr] : []))));
+  const domain = siteDomain();
+  const byDomain = domain !== "" && (host === domain || host.endsWith("." + domain));
+  return atHome({ direct: server.requestIP(req)?.address ?? "", headers: req.headers, host, ours: domainOf(host) !== "", mustTell: settings.https.mode === "proxy" && byDomain, networks });
+}
+
+/** An account many enter: how many devices it keeps signed in, and how often one address is logged */
+const GUEST_SESSIONS = 15;
+const GUEST_LOG_MS = 10 * 60_000;
+const guestLogged = new Map<string, number>();
+
+/** The account is gone or is a guest no more: nobody enters it without a password, also if it becomes one again */
+function closeGuestEntry(): void {
+  if (settings.security.guest && !openGuest()) updateSettings({ security: { guest: "" } });
+}
+
 // --- API --------------------------------------------------------------------------------------------
 
 async function api(req: Request, url: URL, server: Server<unknown>): Promise<Response> {
@@ -864,6 +895,8 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
       language: settings.language,
       languages: Object.keys(LANGUAGES),
       passkeys: passkeyDomain(req) !== "",
+      // the sign-in page offers to enter without a password: to whoever is at home, when that is on
+      guest: !user && openGuest() !== null && askerAtHome(req, server),
       // a new server: its administrator is walked through the first choices
       welcome: settings.welcome && user?.role === "admin",
       // the sign-in page looks like the rest
@@ -920,6 +953,21 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
     registerLoginSuccess(ip);
     recordSignIn(user.name, ip, "ok");
     record("auth.signin", { user: user.name, detail: ip });
+    return json({ user: signedIn(user) }, 200, { "set-cookie": cookie(createSession(user, client)) });
+  }
+
+  // entering as a guest: no password, from the home network only
+  if (path === "/api/login/guest" && method === "POST") {
+    const user = openGuest();
+    if (!user) return fail(403, "auth.guestOff");
+    if (!askerAtHome(req, server)) return fail(403, "auth.guestAway");
+    if (Date.now() - (guestLogged.get(ip) ?? 0) > GUEST_LOG_MS) {
+      if (guestLogged.size > 500) guestLogged.clear();
+      guestLogged.set(ip, Date.now());
+      recordSignIn(user.name, ip, "ok");
+      record("auth.signin", { user: user.name, detail: ip });
+    }
+    trimSessions(user, GUEST_SESSIONS);
     return json({ user: signedIn(user) }, 200, { "set-cookie": cookie(createSession(user, client)) });
   }
 
@@ -1089,6 +1137,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
   const target = /^\/api\/users\/([0-9a-f-]{36})$/.exec(path);
   if (target && method === "PUT") {
     const error = await updateUser(target[1]!, await body(req));
+    closeGuestEntry();
     return error ? fail(error === "users.notFound" ? 404 : 400, error) : json({ ok: true });
   }
   if (target && method === "DELETE") {
@@ -1099,6 +1148,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
     dropFavorites(target[1]!);
     dropLinksOf(target[1]!);
     haForgetUser(target[1]!);
+    closeGuestEntry();
     record("users.remove", { user: user.name, detail: name });
     return json({ ok: true });
   }
@@ -1250,7 +1300,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
     const onMachines = everywhere.filter((app) => mayOpen(user, app.key));
     const apps = all.filter((app) => mayOpen(user, app.name));
     const system = systemStatus();
-    const haSeen = haVisibleTo(admin ? user : { id: user.id, role: "member" });
+    const haSeen = haVisibleTo(admin ? user : asSeen(user));
     let dashboard;
     return json({
       system,
@@ -1389,8 +1439,15 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
       const patch = await body(req);
       // whoever turns the rule on must not be the first one it locks out
       if (isPlainObject(patch.security) && patch.security.adminTwoFactor === true && !user.totp) return fail(400, "security.ownFirst");
+      const opened = openGuest();
+      if (isPlainObject(patch.security) && patch.security.guest && findUser(String(patch.security.guest))?.role !== "guest") return fail(400, "security.notGuest");
       const error = updateSettings(patch);
       if (error) return fail(400, error);
+      if (settings.security.guest !== (opened?.id ?? "")) {
+        // whoever entered without a password does not stay in once that is off
+        if (opened) revokeSessions(opened);
+        record(settings.security.guest ? "auth.guestOn" : "auth.guestOff", { user: user.name, detail: openGuest()?.name ?? opened?.name ?? "" });
+      }
       // certificates take a while: the page asks for their state
       if ("https" in patch) {
         void refreshHttps(true);
@@ -3175,7 +3232,7 @@ async function homeAssistantApi(req: Request, url: URL, server: Server<unknown>,
     const data = await body(req);
     // a member presses only what an administrator put on the home page, of a server they see
     if (user.role !== "admin" || mustSetUpTwoFactor(user)) {
-      const seen = haVisibleTo({ id: user.id, role: "member" }).some((s) => s.id === m[1]);
+      const seen = haVisibleTo(asSeen(user)).some((s) => s.id === m[1]);
       if (!seen || !haTiles(settings.dashboard).includes(`${m[1]}/${String(data.entity)}`)) return fail(403, "auth.forbidden");
     }
     return json(await haAct(m[1]!, data.entity, data.action, data.value));

@@ -1831,6 +1831,7 @@ function renderUsers() {
       ),
       h("div", { class: "ui-inset" }, h("p", { class: "muted small" }, t("users.rolesHint"))),
     ),
+    guestEntryRow(users),
     requireTwoFactorRow(),
   ];
   const body = part === "access" ? accessTable() : part === "invites" ? invitesCard() : part === "signins" ? signInLog() : people();
@@ -1854,6 +1855,35 @@ function userShares(user) {
   const shares = (state.settings?.shares ?? []).filter((share) => share.users?.[user.id]);
   if (!shares.length) return null;
   return h("div", { class: "muted small" }, t("users.shares"), " ", shares.map((share, i) => [i > 0 && ", ", h("a", { class: "link", href: "#/settings/shares" }, share.name), ` (${t("shares.access." + share.users[user.id])})`]));
+}
+
+/** A guest at home enters by a button of the sign-in page, without a password. With no guest account yet, turning it on makes one */
+function guestEntryRow(users) {
+  const guests = users.filter((u) => u.role === "guest");
+  const now = guests.find((u) => u.id === state.settings?.security?.guest) ?? null;
+  const put = async (id) => {
+    state.settings = await api("PUT", "/api/settings", { security: { guest: id } });
+    toast(t("settings.saved"));
+    void loadUsers();
+  };
+  const turn = async (on) => {
+    if (!on) return put("");
+    let guest = guests[0];
+    if (!guest) {
+      // nobody has to know this password: the account is entered by the button; one can be set later
+      const password = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const taken = new Set(users.map((u) => u.name.toLowerCase()));
+      let name = "guest";
+      for (let n = 2; taken.has(name); n++) name = `guest${n}`;
+      guest = await api("POST", "/api/users", { name, password, role: "guest" });
+    }
+    await put(guest.id);
+  };
+  const control =
+    guests.length > 1
+      ? h("select", { "aria-label": t("users.guestEntry"), onchange: (e) => void put(e.target.value).catch((err) => (toast(errorText(err), "error"), void loadUsers())) }, h("option", { value: "", selected: !now }, t("users.guestEntryOff")), guests.map((u) => h("option", { value: u.id, selected: u === now }, u.name)))
+      : uiSwitch({ on: !!now, label: t("users.guestEntry"), onchange: turn });
+  return uiCard({}, uiSetting({ name: t("users.guestEntry"), explain: [t(now ? "users.guestEntryOn" : "users.guestEntryHint", { name: now?.name ?? "" }), " ", h("a", { class: "link", href: "#/settings/users/access" }, t("users.guestEntryAccess"))], control }));
 }
 
 /** The rule that every administrator signs in with a second factor */
@@ -1995,7 +2025,7 @@ function accessTable() {
   });
   const haRow = (x) => {
     const all = x.people === "all";
-    const list = all ? users.filter((u) => u.role !== "admin").map((u) => u.id) : (x.people ?? []);
+    const list = all ? users.filter((u) => u.role === "member").map((u) => u.id) : (x.people ?? []);
     return {
       thing: uiCell({ lead: { icon: "bulb" }, name: h("a", { href: `#/house/ha/${x.id}` }, x.name), sub: t("access.haWhat") }),
       cells: users.map((u) => (u.role === "admin" ? fixed(t("access.adminAll")) : tick(list.includes(u.id), `${u.name}: ${x.name}`, (on) => api("PATCH", `/api/ha/${x.id}`, { people: on ? [...new Set([...list, u.id])] : list.filter((id) => id !== u.id) }).then(again, fail)))),

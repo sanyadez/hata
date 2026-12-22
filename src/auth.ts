@@ -199,6 +199,14 @@ export function createSession(user: User, client: { ip: string; userAgent: strin
   return token;
 }
 
+/** Leaves room for one more session of an account many people enter: only its own oldest ones make way */
+export function trimSessions(user: User, keep: number): void {
+  const own = sessions.filter((s) => s.userId === user.id);
+  if (own.length < keep) return;
+  const old = new Set(own.sort((a, b) => a.lastSeen - b.lastSeen).slice(0, own.length - keep + 1));
+  sessions = sessions.filter((s) => !old.has(s));
+}
+
 function cookieToken(req: Request): string | null {
   const match = (req.headers.get("cookie") ?? "").match(/(?:^|;\s*)hata_session=([0-9a-f]{64})(?:;|$)/);
   return match?.[1] ?? null;

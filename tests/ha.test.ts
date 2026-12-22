@@ -104,7 +104,7 @@ test("who sees the tiles of a server", () => {
   expect(sees([], { id, role: "admin" })).toBe(true);
   expect(sees([], { id, role: "member" })).toBe(false);
   expect(sees([id], { id, role: "member" })).toBe(true);
-  expect(sees("all", { id: "x", role: "guest" })).toBe(true);
+  expect(sees("all", { id: "x", role: "member" })).toBe(true);
 });
 
 test("what is worth the person's attention", () => {
