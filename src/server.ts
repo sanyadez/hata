@@ -17,7 +17,7 @@ import type { Level } from "./agents";
 import { Desk } from "./approvals";
 import { answerCall, assistantConfig, configured as assistantReady, findChat, listChats, ModelError, modelsFor, removeChat, retry as retryAssistant, say as sayToAssistant, shownChat, shownConfig as shownAssistant, stopChat, updateAssistant } from "./assistant";
 import { giveDataFolder } from "./dataowners";
-import { AppError, folderFit, keepOwnersChoice, appAction, startAfterDisk, startJob, stoppable, stopJob, jobToTell, type Job, installedNames, jobFinished, appEnv, appDetail, appLogs, appIcon, appSettings, appStats, applyCompose, ICON_MIME, MAX_ICON, removeAppIcon, setAppIcon, applySettings, installFromSettings, applyStoreUpdate, composeText, revealLogin, getJob, installCustom, installFromStore, listApps, listJobs, onAppRemoved, planStoreUpdate, refreshAppUrls, removeApp, storeAppDetail, updateChanges, updateNotes, viewOf } from "./apps";
+import { AppError, folderFit, keepOwnersChoice, appAction, appBuilds, rebuildImage, startAfterDisk, startJob, stoppable, stopJob, jobToTell, type Job, installedNames, jobFinished, appEnv, appDetail, appLogs, appIcon, appSettings, appStats, applyCompose, ICON_MIME, MAX_ICON, removeAppIcon, setAppIcon, applySettings, installFromSettings, applyStoreUpdate, composeText, revealLogin, getJob, installCustom, installFromStore, listApps, listJobs, onAppRemoved, planStoreUpdate, refreshAppUrls, removeApp, storeAppDetail, updateChanges, updateNotes, viewOf } from "./apps";
 import { certificateStates, challengeResponse, ensureCertificates, isWildcard, loadCertificates, type StoredCertificate } from "./acme";
 import { manualDone, setWildcard, wildcardReport, wildcardTrouble } from "./wildcard";
 import { attention } from "./attention";
@@ -37,6 +37,7 @@ import { mayReadSurface, readSurface } from "./surface";
 import { imageAt, neededBytes, restoreImage, takeImage } from "./diskimage";
 import { lookAtPools, noteTypes, poolCheck, poolClear, PoolError, poolsReport, poolsTrouble } from "./raid";
 import { fills, measureFills, startFills } from "./fills";
+import { cleanBuilds } from "./localimages";
 import { checkImages, imagesStatus, startImages } from "./images";
 import { afterPackage, closeOutside, exposedNics, giveBack, internetTrouble, setSide, startNetwork, setCheck, setRole, startHotspot, stopHotspot, wifiQrText, changeNic, confirmChange, handOver, makeBridge, takeBridgeApart, NETWORK_PACKAGES, networkReport, NetworkError, revertChange, wifiConnect, wifiForget, wifiNetworks } from "./network";
 import { DOCKER_INSTALL_COMMAND, installDocker, startDocker } from "./dockerinstall";
@@ -107,7 +108,7 @@ import { act, changeConnection, connect as connectService, connectionView, conne
 import { act as haAct, addServer as addHa, allowProxy as haAllowProxy, changeServer as changeHa, discover as discoverHa, entities as haEntities, forgetUser as haForgetUser, homeAssistantTrouble, installUpdate as haInstallUpdate, makeBackup as haMakeBackup, removeServer as removeHa, renameEntity as haRename, server as haServer, servers as haServers, tileStates as haTileStates, visibleTo as haVisibleTo } from "./homeassistant";
 import { sees as haSees } from "./ha";
 import { dockerInfo, type DockerInfo, listContainers, watchEvents } from "./docker";
-import { abortUpload, fileAccessOf, setFileAccess, copyIn, sizeOf, resumeCopies, locate, validName, archivePlan, dropFavorites, emptyTrash, favoritesOf, setFavorite, extract as extractArchive, find as findFiles, list as listFiles, makeFile, makeFolder, pinFolder, pinnedFolders, readable, readText, remove as removeFiles, rename as renameFile, restore as restoreFiles, setTrashDays, startTrash, summary as filesSummary, transfer, trash, upload, writeText } from "./files";
+import { onPathMoved, abortUpload, fileAccessOf, setFileAccess, copyIn, sizeOf, resumeCopies, locate, validName, archivePlan, dropFavorites, emptyTrash, favoritesOf, setFavorite, extract as extractArchive, find as findFiles, list as listFiles, makeFile, makeFolder, pinFolder, pinnedFolders, readable, readText, remove as removeFiles, rename as renameFile, restore as restoreFiles, setTrashDays, startTrash, summary as filesSummary, transfer, trash, upload, writeText } from "./files";
 import { adoptProject, casaosState, containerDraft, importCount, importList, moveInCasaos, projectDraft, rebuildContainer } from "./import";
 import { accessOf, dropAccess, dropUser, gateTarget, guard, guardsOf, mayOpen, otherPorts, MAX_APP_BODY, page, passToApp, setAccess, startGates, tunnelHandlers } from "./gate";
 import { addName, changeName, domainsReport, nameOf as domainName, onNamesChanged, removeName, upstream as domainUpstream } from "./domains";
@@ -207,6 +208,15 @@ import en from "./lang/en.json";
 import uk from "./lang/uk.json";
 
 onAppRemoved(dropAccess);
+// a folder an image is built from is followed when the file manager moves it
+onPathMoved((from, to) => {
+  if (to === null) return;
+  const move = (dir: string) => (dir === from || dir.startsWith(from + "/") ? to + dir.slice(from.length) : dir);
+  const next = cleanBuilds(Object.fromEntries(Object.entries(settings.builds).map(([app, services]) => [app, Object.fromEntries(Object.entries(services).map(([s, b]) => [s, { ...b, dir: move(b.dir) }]))])));
+  if (JSON.stringify(next) === JSON.stringify(settings.builds)) return;
+  settings.builds = next;
+  saveSettings();
+});
 
 // --- Static files -----------------------------------------------------------------------------------
 
@@ -2542,6 +2552,8 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
         headers: { ...SECURITY_HEADERS, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" },
       });
     }
+    if (sub === "build" && method === "GET") return json({ services: appBuilds(name) });
+    if (sub === "build" && method === "POST") return json({ job: rebuildImage(name, await body(req), user.name).id }, 202);
     if (sub && method === "POST") return json({ job: appAction(name, sub, user.name).id }, 202);
   }
 

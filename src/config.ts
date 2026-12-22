@@ -2,6 +2,7 @@
  * Paths and settings. The source of truth for settings is data/settings.json (edited through the web UI);
  * environment variables only override where the server listens.
  */
+import { cleanBuilds, type Build } from "./localimages";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -107,6 +108,8 @@ export interface Settings {
   local: { enabled: boolean; name: string };
   /** Newer images in the registries: looking for them, and updating the apps by itself */
   images: ImageSettings;
+  /** App → its services built on this server, and the folder each is built from (`localimages.ts`) */
+  builds: Record<string, Record<string, Build>>;
   /** What Docker leaves behind: older images after an update, and a regular clean-up (`dockerspace.ts`) */
   docker: DockerSettings;
   /** Disks: whether a USB disk that is plugged in is mounted by itself */
@@ -267,6 +270,7 @@ const DEFAULTS: Settings = {
   backup: { enabled: false, time: "03:00", keep: 7, dir: "", beforeUpdate: true, exclude: [], folders: {} },
   access: {},
   images: { check: true, auto: false, time: "04:30", exclude: [] },
+  builds: {},
   docker: { dropOld: true, clean: false, time: "04:00", weekly: true },
   https: { mode: "off", domain: "", email: "", wildcard: "off" },
   local: { enabled: true, name: "hata.local" },
@@ -327,6 +331,7 @@ export const settings: Settings = {
   // a settings file written by an older version has no such section, or only part of it
   backup: { ...DEFAULTS.backup, ...(isPlainObject(saved.backup) ? saved.backup : {}) },
   images: { ...DEFAULTS.images, ...(isPlainObject(saved.images) ? saved.images : {}) },
+  builds: cleanBuilds(saved.builds),
   docker: { ...DEFAULTS.docker, ...(isPlainObject(saved.docker) ? saved.docker : {}) },
   snapraid: { ...DEFAULTS.snapraid, ...(isPlainObject(saved.snapraid) ? saved.snapraid : {}) },
   access: isPlainObject(saved.access) ? (saved.access as Record<string, AppAccess>) : {},

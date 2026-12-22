@@ -329,6 +329,61 @@ function notesDialog(title, tips) {
   dialog = openDialog("confirm", h("h2", null, t("app.notesOf", { title })), uiProse(md(tips), { soft: true }), h("footer", null, closeButton(() => dialog, t("common.close"))));
 }
 
+/** An app of the person's own may run an image built on this server; a store's images come from a registry */
+const mayBuild = (app) => !app.store || app.built;
+
+/** Builds an app's image anew from the folder with its Dockerfile, and starts the app on it */
+async function rebuildDialog(app) {
+  let services;
+  try {
+    ({ services } = await api("GET", `/api/apps/${app.name}/build`));
+  } catch (e) {
+    return toast(errorText(e), "error");
+  }
+  let dialog;
+  if (!services.length) return toast(t("build.nothing"), "error");
+  let one = services.find((s) => s.dir) ?? services[0];
+  const pick = services.length > 1 && choice(one.service, services.map((s) => [s.service, `${s.service} · ${s.image}`]), t("build.service"));
+  const dir = h("input", { value: one.dir, class: "mono", spellcheck: false, autocapitalize: "none", placeholder: "/DATA/…", "aria-label": t("build.folder") });
+  const fresh = h("input", { type: "checkbox" });
+  const command = h("div");
+  const error = h("p", { class: "error", role: "alert" });
+  const say = () => {
+    const flag = fresh.checked ? "--no-cache " : "";
+    const at = dir.value.trim();
+    put(command, uiCommand(one.declared && (!at || at === one.dir) ? `docker compose -p ${app.name} build ${flag}${one.service}` : `docker build ${flag}-t ${one.image} ${at || "…"}`));
+  };
+  if (pick) pick.addEventListener("change", () => ((one = services.find((s) => s.service === pick.value)), (dir.value = one.dir), say()));
+  dir.addEventListener("input", say);
+  fresh.addEventListener("change", say);
+  say();
+  const browse = h("button", { type: "button", class: "icon-btn", title: t("edit.pickFolder"), "aria-label": t("edit.pickFolder"), onclick: () => folderPicker({ title: t("build.pick"), start: dir.value.startsWith("/") ? dir.value : "", confirmLabel: t("edit.pickHere"), action: (path) => ((dir.value = path), say()) }) }, icon("folder"));
+  const go = async (e) => {
+    e.preventDefault();
+    error.textContent = "";
+    try {
+      const { job } = await api("POST", `/api/apps/${app.name}/build`, { service: one.service, dir: dir.value.trim(), fresh: fresh.checked });
+      dialog.close();
+      jobDialog(job, "build", app.title);
+      void refresh();
+    } catch (err) {
+      error.textContent = errorText(err);
+    }
+  };
+  dialog = openDialog(
+    "",
+    h("form", { onsubmit: go },
+      h("h2", null, t("build.title", { title: app.title })),
+      h("p", { class: "muted" }, t("build.lead")),
+      pick && uiField(t("build.service"), pick),
+      uiField(t("build.folder"), uiAffix(dir, browse), t("build.folderHint"), { group: true }),
+      uiCheck(t("build.fresh"), fresh, t("build.freshHint")),
+      command,
+      error,
+      h("footer", null, closeButton(() => dialog, t("common.cancel")), h("button", { class: "btn primary" }, t("build.go")))),
+  );
+}
+
 /** What can be done to an app from its tile: open it, start or stop it, go to its settings, logs and the rest */
 function appTileMenu(app, anchor, at) {
   if (app.failedJob || app.job?.kind === "install") {
@@ -347,6 +402,7 @@ function appTileMenu(app, anchor, at) {
     isUp(app) && item(t("app.restart"), "refresh", () => startAction(app, "restart"), "", busy),
     app.update && item(t("app.storeUpdateGo"), "up", () => storeUpdateDialog(app), "", busy),
     !app.update && app.newer?.length > 0 && item(t("app.update"), "up", () => startAction(app, "update"), "", busy),
+    mayBuild(app) && isAdmin() && item(t("build.menu"), "refresh", () => rebuildDialog(app), "", busy),
     app.login && app.login !== "none" && isAdmin() && item(t("app.login"), "key", () => appLoginDialog(app.name, app.title)),
     app.notes && isAdmin() && item(t("app.notes"), "info", () => appNotesDialog(app.name, app.title)),
     page(t("app.tab.settings"), "sliders", "settings"),
@@ -364,7 +420,8 @@ const appMoreEntries = (app) =>
   [
     isAdmin() && { label: t("assistant.ask"), icon: "chat", run: () => openAssistant({ draft: t("assistant.aboutApp", { title: app.title, app: app.name }) }) },
     isUp(app) && { label: t("app.restart"), icon: "refresh", off: !!app.job, run: () => startAction(app, "restart") },
-    { label: t("app.update"), icon: "up", off: !!app.job, run: () => startAction(app, "update") },
+    !app.built && { label: t("app.update"), icon: "up", off: !!app.job, run: () => startAction(app, "update") },
+    mayBuild(app) && { label: t("build.menu"), icon: "refresh", off: !!app.job, run: () => rebuildDialog(app) },
     { label: t("machines.move"), icon: "server", off: !!app.job, run: () => moveAppDialog("", app) },
     { label: t("app.remove") + "…", icon: "trash", danger: true, off: !!app.job, run: () => removeDialog(app) },
   ].filter(Boolean);

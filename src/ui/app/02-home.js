@@ -1679,7 +1679,7 @@ async function dockerDialog() {
   );
 }
 
-const ACTIVITY_ICONS = { rename: "edit", move: "arrow", copy: "copy", delete: "trash", deleteForever: "trash", purge: "trash", extract: "archive", terminal: "terminal", install: "download", update: "up", start: "play", stop: "stop", restart: "refresh", remove: "trash", apply: "code", backup: "archive", restore: "undo", snapshot: "trash", import: "download", packages: "up" };
+const ACTIVITY_ICONS = { rename: "edit", move: "arrow", copy: "copy", delete: "trash", deleteForever: "trash", purge: "trash", extract: "archive", terminal: "terminal", install: "download", update: "up", build: "refresh", start: "play", stop: "stop", restart: "refresh", remove: "trash", apply: "code", backup: "archive", restore: "undo", snapshot: "trash", import: "download", packages: "up" };
 
 function activityItem(entry, when) {
   const [group, kind, outcome] = entry.code.split(".");
@@ -1687,7 +1687,7 @@ function activityItem(entry, when) {
   const key = "activity." + entry.code;
   const title = state.overview?.apps.find((a) => a.name === entry.app)?.title ?? entry.app ?? "";
   const by = entry.user && group !== "auth" ? (entry.user === "schedule" ? t("activity.bySchedule") : entry.user === "restore" ? t("activity.byRestore") : entry.user === "console" ? t("activity.byConsole") : entry.user === "disk" ? t("activity.byDisk") : entry.user.startsWith("agent:") ? t("activity.byAgent", { name: entry.user.slice(6) }) : entry.user.startsWith("assistant:") ? t("activity.byAssistant", { user: entry.user.slice(10) }) : t("activity.by", { user: entry.user })) : null;
-  const sub = [entry.machine && t("activity.onMachine", { name: entry.machine }), by, group === "auth" ? entry.detail : null, failed ? entry.detail : null].filter(Boolean).join(" · ");
+  const sub = [entry.machine && t("activity.onMachine", { name: entry.machine }), by, group === "auth" ? entry.detail : null, failed ? (has("error." + entry.detail) ? t("error." + entry.detail) : entry.detail) : null].filter(Boolean).join(" · ");
   return uiRow({
     mode: "event",
     lead: { icon: group === "auth" ? "signin" : group === "users" ? "user" : failed ? "x" : (ACTIVITY_ICONS[kind] ?? "check"), tone: failed ? "bad" : null },

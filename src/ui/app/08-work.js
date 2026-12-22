@@ -892,7 +892,7 @@ async function jobDialog(id, kind, title, onDone) {
         next = event.n + 1;
       }
     } else if (event.job.status !== "running") finish(event.job);
-    else if (event.job.stoppable && !event.job.stopped) stop.hidden = false;
+    else if (event.job.stoppable !== undefined) stop.hidden = !event.job.stoppable || !!event.job.stopped;
   };
   const listener = (event) => {
     if (event.job.id !== id) return;
