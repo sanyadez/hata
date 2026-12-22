@@ -334,33 +334,36 @@ const mayBuild = (app) => !app.store || app.built;
 
 /** Builds an app's image anew from the folder with its Dockerfile, and starts the app on it */
 async function rebuildDialog(app) {
-  let services;
+  let services, chosen, near;
   try {
-    ({ services } = await api("GET", `/api/apps/${app.name}/build`));
+    ({ services, chosen, near } = await api("GET", `/api/apps/${app.name}/build`));
   } catch (e) {
     return toast(errorText(e), "error");
   }
   let dialog;
   if (!services.length) return toast(t("build.nothing"), "error");
-  let one = services.find((s) => s.dir) ?? services[0];
-  const pick = services.length > 1 && choice(one.service, services.map((s) => [s.service, `${s.service} · ${s.image}`]), t("build.service"));
+  const nobody = { service: "", image: "", dir: "", declared: false };
+  let one = services.find((s) => s.service === chosen) ?? nobody;
+  const pick = services.length > 1 && choice(one.service, [...(chosen ? [] : [["", t("build.choose")]]), ...services.map((s) => [s.service, `${s.service} · ${s.image}`])], t("build.service"));
   const dir = h("input", { value: one.dir, class: "mono", spellcheck: false, autocapitalize: "none", placeholder: "/DATA/…", "aria-label": t("build.folder") });
   const fresh = h("input", { type: "checkbox" });
   const command = h("div");
   const error = h("p", { class: "error", role: "alert" });
   const say = () => {
+    error.textContent = "";
     const flag = fresh.checked ? "--no-cache " : "";
     const at = dir.value.trim();
-    put(command, uiCommand(one.declared && (!at || at === one.dir) ? `docker compose -p ${app.name} build ${flag}${one.service}` : `docker build ${flag}-t ${one.image} ${at || "…"}`));
+    put(command, one.service && uiCommand(one.declared && (!at || at === one.dir) ? `docker compose -p ${app.name} build ${flag}${one.service}` : `docker build ${flag}-t ${one.image} ${at || "…"}`));
   };
-  if (pick) pick.addEventListener("change", () => ((one = services.find((s) => s.service === pick.value)), (dir.value = one.dir), say()));
+  if (pick) pick.addEventListener("change", () => ((one = services.find((s) => s.service === pick.value) ?? nobody), (dir.value = one.dir), say()));
   dir.addEventListener("input", say);
   fresh.addEventListener("change", say);
   say();
-  const browse = h("button", { type: "button", class: "icon-btn", title: t("edit.pickFolder"), "aria-label": t("edit.pickFolder"), onclick: () => folderPicker({ title: t("build.pick"), start: dir.value.startsWith("/") ? dir.value : "", confirmLabel: t("edit.pickHere"), action: (path) => ((dir.value = path), say()) }) }, icon("folder"));
+  const browse = h("button", { type: "button", class: "icon-btn", title: t("edit.pickFolder"), "aria-label": t("edit.pickFolder"), onclick: () => folderPicker({ title: t("build.pick"), start: dir.value.startsWith("/") ? dir.value : near, confirmLabel: t("edit.pickHere"), action: (path) => ((dir.value = path), say()) }) }, icon("folder"));
   const go = async (e) => {
     e.preventDefault();
-    error.textContent = "";
+    error.textContent = one.service ? "" : t("build.chooseFirst");
+    if (!one.service) return;
     try {
       const { job } = await api("POST", `/api/apps/${app.name}/build`, { service: one.service, dir: dir.value.trim(), fresh: fresh.checked });
       dialog.close();

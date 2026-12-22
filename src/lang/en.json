@@ -111,6 +111,8 @@
   "build.title": "Rebuild the image of {title}",
   "build.lead": "The image is built from your folder, then the app starts on it with its data as it was. Until the build is done the app keeps running; if the build fails, nothing changes.",
   "build.service": "Service",
+  "build.choose": "Choose…",
+  "build.chooseFirst": "Choose the service whose image is built from your folder.",
   "build.folder": "Folder with the Dockerfile",
   "build.folderHint": "Hata remembers it for the next time.",
   "build.pick": "Where is the Dockerfile?",

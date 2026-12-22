@@ -2552,7 +2552,7 @@ async function api(req: Request, url: URL, server: Server<unknown>): Promise<Res
         headers: { ...SECURITY_HEADERS, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" },
       });
     }
-    if (sub === "build" && method === "GET") return json({ services: appBuilds(name) });
+    if (sub === "build" && method === "GET") return json(appBuilds(name));
     if (sub === "build" && method === "POST") return json({ job: rebuildImage(name, await body(req), user.name).id }, 202);
     if (sub && method === "POST") return json({ job: appAction(name, sub, user.name).id }, 202);
   }

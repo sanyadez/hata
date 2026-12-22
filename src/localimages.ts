@@ -43,6 +43,26 @@ export function buildables(name: string, compose: Compose, appDir: string, kept:
   });
 }
 
+export interface BuildOffer {
+  services: Buildable[];
+  /** The service the window opens on; "" — the person has to say which */
+  chosen: string;
+  near: string;
+}
+
+/**
+ * What the window offers. A folder found next to the data is given to a service only when the app has no
+ * other: with a database beside it, nobody but the person knows whose the Dockerfile is, and a wrong guess
+ * would put the app's image under the database's name.
+ */
+export function offerBuild(all: Buildable[], near: string, there: (b: Buildable) => boolean): BuildOffer {
+  const services = all.length === 1 && near && !(all[0]!.dir && there(all[0]!)) ? [{ ...all[0]!, dir: near, declared: false }] : all;
+  // one the person built before, or the only one whose `build:` says so
+  const kept = services.filter((b) => b.dir && !b.declared);
+  const known = kept.length ? kept : services.filter((b) => b.declared);
+  return { services, chosen: services.length === 1 ? services[0]!.service : known.length === 1 ? known[0]!.service : "", near };
+}
+
 /** What was kept of the builds, with anything malformed left out */
 export function cleanBuilds(value: unknown): Record<string, Record<string, Build>> {
   if (!isObject(value)) return {};

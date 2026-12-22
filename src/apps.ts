@@ -25,7 +25,7 @@ import { record } from "./activity";
 import { run as runProgram, compose as runCompose, composeCmd, containerStats, imageUser, inspectContainer, listContainers, PROJECT_LABEL, SERVICE_LABEL, type ContainerInspect, type ContainerStats, type ContainerSummary } from "./docker";
 import { writeTextAtomic } from "./fsutil";
 import { newerImages } from "./images";
-import { buildables, likelyFolders, notInRegistry, type Buildable } from "./localimages";
+import { buildables, cleanBuilds, likelyFolders, notInRegistry, offerBuild, type Buildable, type BuildOffer } from "./localimages";
 import { answered } from "./netroom";
 import { guessBase, merge3, same, type MergeChange } from "./merge";
 import { answer, casaosOf, changedNotes, cleanLogin, movePorts, envLine, foundInLog, loginValues, loginView, filled, ownCasaos, settingFolders, settingsForm, startingEnv, viewCompose, webPortOf, type FormSetting, type HataMeta, type IndexApp, type Login, type LoginValues, type LoginView } from "./hataapp";
@@ -1194,17 +1194,18 @@ function toPull(name: string, compose: Compose): string[] | null {
 
 const hasDockerfile = (dir: string): boolean => answered(dir) !== false && existsSync(join(dir, "Dockerfile"));
 
-/** What of an app can be built here and from where; a folder not known yet is looked for next to the app's data */
-export function appBuilds(name: string): Buildable[] {
+/** What of an app can be built here and from where (`offerBuild`); `near` — a folder with a Dockerfile next to the app's data */
+export function appBuilds(name: string): BuildOffer {
   assertInstalled(name);
   const compose = viewOf(name);
   if (!compose) throw new AppError("app.badCompose");
   // the volumes as rows: written in short, they are not read as folders
   const rows = structuredClone(compose);
   normalize(rows, settings.dataRoot);
-  const near = () => likelyFolders(bindSources(rows), [settings.dataRoot, join(settings.dataRoot, "AppData")]).find(hasDockerfile) ?? "";
+  const near = likelyFolders(bindSources(rows), [settings.dataRoot, join(settings.dataRoot, "AppData")]).find(hasDockerfile) ?? "";
   // a file taken over from elsewhere names its folder from where it was: that place is not here any more
-  return buildables(name, compose, appDir(name), settings.builds[name]).map((b) => (b.dir && hasDockerfile(b.dir) ? b : b.declared && b.dir && existsSync(b.dir) ? b : ((dir) => (dir ? { ...b, dir, declared: false } : b))(near())));
+  const there = (b: Buildable) => hasDockerfile(b.dir) || (b.declared && answered(b.dir) !== false && existsSync(b.dir));
+  return offerBuild(buildables(name, compose, appDir(name), settings.builds[name]), near, there);
 }
 
 /**
@@ -1232,7 +1233,15 @@ export function rebuildImage(name: string, input: { service?: unknown; dir?: unk
   const job = startJob(name, "build", user, async (log) => {
     writeEnv(name);
     const before = await imagesNow(name);
-    if (byCompose) await dc(name, ["build", ...fresh, one.service], log, stopper.signal);
+    if (byCompose) {
+      await dc(name, ["build", ...fresh, one.service], log, stopper.signal);
+      // the folder of the file is the one used last: another one kept from before is not offered again
+      if (settings.builds[name]?.[one.service]) {
+        const { [one.service]: _, ...others } = settings.builds[name];
+        settings.builds = cleanBuilds({ ...settings.builds, [name]: others });
+        saveSettings();
+      }
+    }
     else {
       log(`$ docker build ${[...fresh, "-t", one.image, typed].join(" ")}`);
       const { code, output } = await runProgram(["docker", "build", ...fresh, "-t", one.image, typed], { onLine: log, signal: stopper.signal });
