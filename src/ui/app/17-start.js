@@ -30,7 +30,7 @@ async function main() {
   }
   applyAppearance((state.appearance = server.appearance ?? null));
   state.wallpapers = server.wallpapers ?? [];
-  Object.assign(state, { modules: server.modules ?? null, version: server.version, setup: server.setup, welcome: !!server.welcome, user: server.user, languages: server.languages, passkeys: !!server.passkeys && !!window.PublicKeyCredential });
+  Object.assign(state, { modules: server.modules ?? null, version: server.version, setup: server.setup, welcome: !!server.welcome, user: server.user, languages: server.languages, guestEntry: !!server.guest, passkeys: !!server.passkeys && !!window.PublicKeyCredential });
   await loadLanguage(pickLanguage(server));
   if (state.user) await enter();
   else render();

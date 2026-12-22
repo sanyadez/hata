@@ -257,14 +257,14 @@ export function areaOf(entity: { ai?: string | null; di?: string | null }, devic
   return id ? (areas.get(id) ?? "") : "";
 }
 
-/** Who sees a server's tiles besides the administrators: everybody, or the users named */
+/** Who sees a server's tiles besides the administrators: every member, or the users named — a guest only by name */
 export type People = "all" | string[];
 export function cleanPeople(value: unknown): People {
   if (value === "all") return "all";
   if (!Array.isArray(value)) return [];
   return [...new Set(value.filter((id): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/.test(id)))].slice(0, 500);
 }
-export const sees = (people: People | undefined, user: { id: string; role: string }): boolean => user.role === "admin" || people === "all" || (Array.isArray(people) && people.includes(user.id));
+export const sees = (people: People | undefined, user: { id: string; role: string }): boolean => user.role === "admin" || (people === "all" && user.role !== "guest") || (Array.isArray(people) && people.includes(user.id));
 
 /** What `trouble` needs to know of a server */
 export interface Watched {

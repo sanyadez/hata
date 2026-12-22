@@ -1882,6 +1882,8 @@ const state = {
   languages: ["en"],
   /** Passkeys can be used on this address (the domain, over HTTPS) and in this browser */
   passkeys: false,
+  /** The sign-in page may let a guest in without a password */
+  guestEntry: false,
   route: { view: "home" },
   overview: null,
   store: null,
@@ -2440,6 +2442,22 @@ function authScreen() {
           }
         },
       }, "lock"),
+    !setup &&
+      state.guestEntry &&
+      button(t("auth.asGuest"), {
+        class: "wide",
+        onclick: async () => {
+          error.textContent = "";
+          try {
+            const res = await api("POST", "/api/login/guest");
+            history.replaceState(null, "", location.pathname + location.hash);
+            state.user = res.user;
+            await enter();
+          } catch (err) {
+            error.textContent = errorText(err);
+          }
+        },
+      }, "user"),
   );
   if (setup) welcomeFrame("admin", form);
   else $app.replaceChildren(h("main", { class: "center" }, form));

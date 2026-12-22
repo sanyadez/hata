@@ -199,6 +199,14 @@ export function createSession(user: User, client: { ip: string; userAgent: strin
   return token;
 }
 
+/** Leaves room for one more session of an account many people enter: only its own oldest ones make way */
+export function trimSessions(user: User, keep: number): void {
+  const own = sessions.filter((s) => s.userId === user.id);
+  if (own.length < keep) return;
+  const old = new Set(own.sort((a, b) => a.lastSeen - b.lastSeen).slice(0, own.length - keep + 1));
+  sessions = sessions.filter((s) => !old.has(s));
+}
+
 function cookieToken(req: Request): string | null {
   const match = (req.headers.get("cookie") ?? "").match(/(?:^|;\s*)hata_session=([0-9a-f]{64})(?:;|$)/);
   return match?.[1] ?? null;
@@ -346,7 +354,11 @@ export async function updateUser(id: string, patch: Record<string, unknown>): Pr
   }
   if ("password" in patch && !validPassword(patch.password)) return "auth.weakPassword";
   if ("shares" in patch && typeof patch.shares !== "boolean") return "users.badShares";
-  if ("role" in patch) user.role = patch.role as Role;
+  if ("role" in patch) {
+    // a guest account is entered by many, also without a password: they must not grow with it
+    if (user.role === "guest" && patch.role !== "guest") revokeSessions(user);
+    user.role = patch.role as Role;
+  }
   if ("password" in patch) {
     user.passwordHash = await Bun.password.hash(patch.password as string);
     // whoever knew the old password must not stay signed in
