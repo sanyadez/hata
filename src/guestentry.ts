@@ -1,28 +1,18 @@
 /**
  * Entering as a guest without a password: one button on the sign-in page, for whoever is at home. Off
  * until an administrator picks the guest account it opens (`settings.security.guest`). Here is only the
- * question whether the asker is at home — pure; every address known of the request has to be a home one.
+ * question whether the asker is at home — pure: they came straight, not through a proxy, from a home address.
  */
 import { inNetworkOf, isPublic } from "./outside";
 
-/** Headers in which a proxy or a tunnel tells whom it asks for */
-const TOLD_BY = ["x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "forwarded"];
+/** What a proxy or a tunnel leaves in a request it passes on */
+const PASSED_ON = /^(x-forwarded-.+|x-real-ip|x-client-ip|x-original-.+|true-client-ip|forwarded|via|cf-.+|cdn-loop|tailscale-.+)$/;
 
-/** Every address the headers name; what is not an address stays as it is, and is then nobody's home */
-export function toldAddresses(headers: Headers): string[] {
-  const out: string[] = [];
-  for (const name of TOLD_BY) {
-    const value = headers.get(name);
-    if (!value) continue;
-    for (const part of value.split(",")) {
-      const said = name === "forwarded" ? /(?:^|;)\s*for=("?)([^";]+)\1/i.exec(part)?.[2] : part;
-      if (said === undefined) continue;
-      const bare = said.trim().replace(/^\[(.*)\](:\d+)?$/, "$1").replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, "$1");
-      if (bare) out.push(bare);
-    }
-  }
-  return out;
-}
+/**
+ * Whether somebody between passed the request on. Then the address it came from is theirs, and what the
+ * headers say of the asker may be the asker's own words: a proxy is not obliged to replace them.
+ */
+export const passedOn = (headers: Headers): boolean => [...headers.keys()].some((name) => PASSED_ON.test(name.toLowerCase()));
 
 /** Whether an address is one of the home's; `networks` are the server's own (`2001:db8::5/64`) */
 export function isHome(address: string, networks: string[]): boolean {
@@ -42,9 +32,7 @@ export function isOwnHost(host: string, ours: boolean): boolean {
   return ours || /^\d+\.\d+\.\d+\.\d+$/.test(name) || name.includes(":") || (name !== "" && !name.includes(".")) || /\.(local|lan|home|internal|localdomain|home\.arpa)$/.test(name);
 }
 
-export function atHome(ask: { direct: string; headers: Headers; host: string; ours: boolean; mustTell: boolean; networks: string[] }): boolean {
-  const told = toldAddresses(ask.headers);
-  // behind a proxy that does not say whom it asks for, everybody would look like the proxy
-  if (ask.mustTell && !told.length) return false;
-  return isOwnHost(ask.host, ask.ours) && [ask.direct, ...told].every((address) => isHome(address, ask.networks));
+/** `proxied` — the name asked for is one the settings lead through a proxy */
+export function atHome(ask: { direct: string; headers: Headers; host: string; ours: boolean; proxied: boolean; networks: string[] }): boolean {
+  return !ask.proxied && !passedOn(ask.headers) && isOwnHost(ask.host, ask.ours) && isHome(ask.direct, ask.networks);
 }

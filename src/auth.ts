@@ -354,7 +354,11 @@ export async function updateUser(id: string, patch: Record<string, unknown>): Pr
   }
   if ("password" in patch && !validPassword(patch.password)) return "auth.weakPassword";
   if ("shares" in patch && typeof patch.shares !== "boolean") return "users.badShares";
-  if ("role" in patch) user.role = patch.role as Role;
+  if ("role" in patch) {
+    // a guest account is entered by many, also without a password: they must not grow with it
+    if (user.role === "guest" && patch.role !== "guest") revokeSessions(user);
+    user.role = patch.role as Role;
+  }
   if ("password" in patch) {
     user.passwordHash = await Bun.password.hash(patch.password as string);
     // whoever knew the old password must not stay signed in

@@ -858,7 +858,7 @@ function askerAtHome(req: Request, server: Server<unknown>): boolean {
   const networks = Object.entries(networkInterfaces()).flatMap(([name, list]) => (settings.network.outside.includes(name) ? [] : (list ?? []).flatMap((a) => (a.cidr && !a.internal ? [a.cidr] : []))));
   const domain = siteDomain();
   const byDomain = domain !== "" && (host === domain || host.endsWith("." + domain));
-  return atHome({ direct: server.requestIP(req)?.address ?? "", headers: req.headers, host, ours: domainOf(host) !== "", mustTell: settings.https.mode === "proxy" && byDomain, networks });
+  return atHome({ direct: server.requestIP(req)?.address ?? "", headers: req.headers, host, ours: domainOf(host) !== "", proxied: settings.https.mode === "proxy" && byDomain, networks });
 }
 
 /** An account many enter: how many devices it keeps signed in, and how often one address is logged */

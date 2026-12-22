@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { sees } from "../src/ha";
-import { atHome, isHome, isOwnHost, toldAddresses } from "../src/guestentry";
+import { atHome, isHome, isOwnHost, passedOn } from "../src/guestentry";
 
 const ask = (over: Partial<Parameters<typeof atHome>[0]> = {}, headers: Record<string, string> = {}) =>
-  atHome({ direct: "192.168.1.20", headers: new Headers(headers), host: "192.168.1.108", ours: false, mustTell: false, networks: ["2001:db8:1:2::5/64"], ...over });
+  atHome({ direct: "192.168.1.20", headers: new Headers(headers), host: "192.168.1.108", ours: false, proxied: false, networks: ["2001:db8:1:2::5/64"], ...over });
 
 test("a guest enters from the home network only", () => {
   expect(ask()).toBe(true);
@@ -12,16 +12,14 @@ test("a guest enters from the home network only", () => {
   expect(ask({ direct: "unknown" })).toBe(false);
 });
 
-test("an address a proxy or a tunnel tells counts too, wherever it stands", () => {
-  expect(ask({}, { "x-forwarded-for": "192.168.1.30" })).toBe(true);
-  expect(ask({}, { "x-forwarded-for": "8.8.8.8" })).toBe(false);
-  expect(ask({}, { "x-forwarded-for": "8.8.8.8, 192.168.1.220" })).toBe(false);
-  expect(ask({}, { "cf-connecting-ip": "8.8.8.8" })).toBe(false);
-  expect(ask({}, { forwarded: 'for="[2001:db8:9::1]:4711";proto=https' })).toBe(false);
-  expect(ask({}, { "x-forwarded-for": "unknown" })).toBe(false);
-  // the settings say there is a proxy, and it tells nothing
-  expect(ask({ mustTell: true })).toBe(false);
-  expect(ask({ mustTell: true }, { "x-forwarded-for": "192.168.1.30" })).toBe(true);
+test("nobody enters through a proxy, whatever the headers say", () => {
+  for (const headers of [{ "x-forwarded-for": "192.168.1.30" }, { "x-forwarded-proto": "https" }, { "x-forwarded-host": "192.168.1.108" }, { "x-real-ip": "192.168.1.30" }, { "cf-connecting-ip": "192.168.1.30" }, { forwarded: "for=192.168.1.30" }, { via: "1.1 proxy" }] as Record<string, string>[]) {
+    expect(passedOn(new Headers(headers))).toBe(true);
+    expect(ask({}, headers)).toBe(false);
+  }
+  expect(passedOn(new Headers({ host: "hata.local", cookie: "a=b", "user-agent": "x" }))).toBe(false);
+  // a proxy that leaves no trace is known by the domain
+  expect(ask({ host: "home.example.com", ours: true, proxied: true })).toBe(false);
 });
 
 test("IPv6: the private ranges and the server's own network", () => {
@@ -34,10 +32,6 @@ test("a stranger's name pointed at the server opens nothing", () => {
   expect(isOwnHost("evil.example.com", false)).toBe(false);
   expect(isOwnHost("home.example.com", true)).toBe(true);
   expect(ask({ host: "evil.example.com" })).toBe(false);
-});
-
-test("addresses are taken out of the headers without their ports", () => {
-  expect(toldAddresses(new Headers({ "x-forwarded-for": "10.0.0.1:5555, [fd00::1]:80", forwarded: "for=192.168.1.5;by=x" }))).toEqual(["10.0.0.1", "fd00::1", "192.168.1.5"]);
 });
 
 test("a guest sees a Home Assistant only when named", () => {
